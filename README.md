@@ -12,7 +12,7 @@
 | `xlsx-reader.js` | Built-in Excel reader (works offline; iOS 16.4+) |
 | `sw.js` | Offline cache. **Bump `VERSION` after every change, including icons.** |
 | `manifest.webmanifest`, `icons/` | Install settings and icons |
-| `sample-items.xlsx` | Template: label, location, block, layer1, layer2, note |
+| `sample-items.xlsx` | Template: label, location, block, floor, unit, note |
 | `tools/icon-maker.html` | Converts your .ico/.png into the 3 app icons |
 
 ## Changing colours later
@@ -30,7 +30,7 @@ Night mode has its own block below it. After editing, bump `VERSION` in `sw.js`.
 3. Your data, notes and filters are kept. Nothing needs to be re-imported.
 
 ## Excel rules
-1. The **first sheet** is read. The header row must contain the column names. Flexible names such as "Item Label" or "Layer 1" are accepted.
+1. The **first sheet** is read. The header row must contain the column names. Flexible names such as "Item Label" or "Floor" are accepted.
 2. Each row after the header is one item. Row order sets the priority.
 3. `label` is required. Other columns, including `note`, can be blank.
 4. Check the preview table in the "Initiate data?" dialog before tapping **Replace data**.

@@ -2,7 +2,7 @@
    IMPORTANT: change VERSION every time you edit any app file (including icons),
    otherwise installed devices will keep using the old cached copy. */
 const VERSION = 'v2.2.0';
-const CACHE = 'priority-deck-' + VERSION;
+const CACHE = 'priority-list-' + VERSION;
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './xlsx-reader.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'

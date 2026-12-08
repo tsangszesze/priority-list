@@ -1,6 +1,6 @@
 /* Priority List – offline PWA  (v2.2)
- * Data model (IndexedDB "priority-deck"):
- *   items   : { id, label, location, block, layer1, layer2, note, priority }
+ * Data model (IndexedDB "priority-list"):
+ *   items   : { id, label, location, block, floor, unit, note, priority }
  *             priority > 0 = enabled, priority < 0 = disabled (-original)
  *   backups : { id(auto), createdAt, reason, items[] }
  *   meta    : key/value  (mode, currentId, lastIndex, filters)
@@ -9,17 +9,17 @@
 'use strict';
 
 const APP_VERSION = '2.2.0';
-const DB_NAME = 'priority-deck';
+const DB_NAME = 'priority-list';
 const DB_VERSION = 1;
-const ATTRS = ['location', 'block', 'layer1', 'layer2'];
+const ATTRS = ['location', 'block', 'floor', 'unit'];
 const COLUMNS = ['label', ...ATTRS, 'note'];
-const ATTR_LABEL = { label: 'Label', location: 'Location', block: 'Block', layer1: 'Layer 1', layer2: 'Layer 2', note: 'Note' };
+const ATTR_LABEL = { label: 'Label', location: 'Location', block: 'Block', floor: 'Floor', unit: 'Unit', note: 'Note' };
 const HEADER_ALIASES = {
   label: ['label', 'name', 'item', 'title'],
   location: ['location', 'loc', 'site'],
   block: ['block', 'blk', 'building'],
-  layer1: ['layer1', 'l1', 'level1', 'layeri', 'layerone'],
-  layer2: ['layer2', 'l2', 'level2', 'layerii', 'layertwo'],
+  floor: ['floor', 'l1', 'level1', 'layeri', 'layerone'],
+  unit: ['unit', 'l2', 'level2', 'layerii', 'layertwo'],
   note: ['note', 'notes', 'remark', 'remarks', 'description', 'comment', 'comments']
 };
 const THEME_BAR = { light: '#ffffff', dark: '#1c2128' };
@@ -68,7 +68,7 @@ function normalizeItem(i) {
   return {
     id: str(i.id) || newId(),
     label: clean(i.label !== undefined ? i.label : i.text),
-    location: clean(i.location), block: clean(i.block), layer1: clean(i.layer1), layer2: clean(i.layer2),
+    location: clean(i.location), block: clean(i.block), floor: clean(i.floor), unit: clean(i.unit),
     note: str(i.note).trim(),
     priority: Number(i.priority)
   };
@@ -251,7 +251,7 @@ async function initiateFromFile(file) {
   if (!records.length) { toast('No rows with a label were found.'); return; }
 
   const warnings = [];
-  if (positional) warnings.push('No header row was found, so columns A–F were read as label, location, block, layer1, layer2, note.');
+  if (positional) warnings.push('No header row was found, so columns A–F were read as label, location, block, floor, unit, note.');
   const missingNonNote = missing.filter((c) => c !== 'note');
   if (missingNonNote.length) warnings.push(`Column(s) not found: <b>${missingNonNote.map((c) => esc(ATTR_LABEL[c])).join(', ')}</b> – they will be blank and can’t be used to filter.`);
   if (blankCols.length) warnings.push(`Column(s) with no values: <b>${blankCols.map((c) => esc(ATTR_LABEL[c])).join(', ')}</b>.`);
@@ -312,11 +312,11 @@ async function downloadJSON(obj, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-const exportPayload = (items, extra = {}) => ({ app: 'priority-deck', format: 2, exportedAt: new Date().toISOString(), ...extra, items: cloneItems(items) });
-function exportCurrent() { downloadJSON(exportPayload(state.items), `priority-deck-data-${stamp()}.json`); }
+const exportPayload = (items, extra = {}) => ({ app: 'priority-list', format: 2, exportedAt: new Date().toISOString(), ...extra, items: cloneItems(items) });
+function exportCurrent() { downloadJSON(exportPayload(state.items), `priority-list-data-${stamp()}.json`); }
 function exportBackup(b) {
   downloadJSON(exportPayload(b.items, { backupCreatedAt: b.createdAt, reason: b.reason }),
-    `priority-deck-backup-${stamp(new Date(b.createdAt))}.json`);
+    `priority-list-backup-${stamp(new Date(b.createdAt))}.json`);
 }
 
 function validateItems(arr) {

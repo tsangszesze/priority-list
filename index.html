@@ -47,7 +47,7 @@
   <main>
     <section id="emptyView" class="empty" hidden>
       <p class="empty-title">No items yet</p>
-      <p>Load an <b>Excel (.xlsx)</b> file with the columns<br><b>label, location, block, layer1, layer2, note</b>.<br>The first data row becomes priority 1.</p>
+      <p>Load an <b>Excel (.xlsx)</b> file with the columns<br><b>label, location, block, floor, unit, note</b>.<br>The first data row becomes priority 1.</p>
       <button class="primary" data-action="initiate">Initiate data…</button>
     </section>
 
@@ -108,7 +108,7 @@
 
       <h3>Dataset</h3>
       <button class="primary block" data-action="initiate">Initiate data from Excel (.xlsx)…</button>
-      <p class="muted small">Columns: <b>label, location, block, layer1, layer2, note</b> (header row required; note is optional). The current data is backed up first, then replaced completely.</p>
+      <p class="muted small">Columns: <b>label, location, block, floor, unit, note</b> (header row required; note is optional). The current data is backed up first, then replaced completely.</p>
       <button class="block" id="exportCurrentBtn">Export current data (.json)</button>
       <button class="block" id="importBackupBtn">Restore from a backup file (.json)…</button>
 
