@@ -1,5 +1,5 @@
-/* Priority List – offline PWA  (v2.2)
- * Data model (IndexedDB "priority-list"):
+/* Priority Deck – offline PWA  (v2.3)
+ * Data model (IndexedDB "priority-deck"):
  *   items   : { id, label, location, block, floor, unit, note, priority }
  *             priority > 0 = enabled, priority < 0 = disabled (-original)
  *   backups : { id(auto), createdAt, reason, items[] }
@@ -8,19 +8,20 @@
  */
 'use strict';
 
-const APP_VERSION = '2.2.0';
-const DB_NAME = 'priority-list';
+const APP_VERSION = '2.3.0';
+const DB_NAME = 'priority-deck';
 const DB_VERSION = 1;
 const ATTRS = ['location', 'block', 'floor', 'unit'];
-const COLUMNS = ['label', ...ATTRS, 'note'];
-const ATTR_LABEL = { label: 'Label', location: 'Location', block: 'Block', floor: 'Floor', unit: 'Unit', note: 'Note' };
+const COLUMNS = ['label', ...ATTRS, 'note', 'priority'];           // Excel columns (note + priority optional)
+const ATTR_LABEL = { label: 'Label', location: 'Location', block: 'Block', floor: 'Floor', unit: 'Unit', note: 'Note', priority: 'Priority' };
 const HEADER_ALIASES = {
   label: ['label', 'name', 'item', 'title'],
-  location: ['location', 'loc', 'site'],
-  block: ['block', 'blk', 'building'],
-  floor: ['floor', 'l1', 'level1', 'layeri', 'layerone'],
-  unit: ['unit', 'l2', 'level2', 'layerii', 'layertwo'],
-  note: ['note', 'notes', 'remark', 'remarks', 'description', 'comment', 'comments']
+  location: ['location', 'site'],
+  block: ['block', 'building'],
+  floor: ['floor', 'level1', 'layeri', 'layerone'],
+  unit: ['unit', 'level2', 'layerii', 'layertwo'],
+  note: ['note', 'notes', 'remark', 'remarks', 'description', 'comment', 'comments'],
+  priority: ['priority', 'prio', 'order', 'rank', 'sequence', 'sortorder']
 };
 const THEME_BAR = { light: '#ffffff', dark: '#1c2128' };
 
@@ -150,13 +151,13 @@ function mapHeader(row) {
     const idx = norm.findIndex((h, i) => !used.has(i) && HEADER_ALIASES[c].includes(h));
     if (idx >= 0) { map[c] = idx; used.add(idx); }
   });
-  // pass 2: starts with column name, e.g. "Location (Building)"
+  // pass 2: starts with column name, e.g. "Location (Building)", "Priority No."
   COLUMNS.forEach((c) => {
     if (map[c] !== undefined) return;
     const idx = norm.findIndex((h, i) => !used.has(i) && h && h.startsWith(c));
     if (idx >= 0) { map[c] = idx; used.add(idx); }
   });
-  // pass 3: contains the name, e.g. "Item Label"
+  // pass 3: contains the name, e.g. "Item Label", "Display Order"
   COLUMNS.forEach((c) => {
     if (map[c] !== undefined) return;
     const idx = norm.findIndex((h, i) => !used.has(i) && h && HEADER_ALIASES[c].some((a) => a.length >= 4 && h.includes(a)));
@@ -182,6 +183,7 @@ function rowsToRecords(rows) {
   }
   let positional = false;
   if (headerIdx < 0) {
+    // No header row: columns A–G = label, location, block, floor, unit, note, priority
     positional = true;
     colMap = {}; COLUMNS.forEach((c, i) => { colMap[c] = i; });
     const firstNonEmpty = rows.findIndex((r) => r && r.some((v) => clean(v)));
@@ -199,11 +201,57 @@ function rowsToRecords(rows) {
     records.push(rec);
   }
   const blankCols = ATTRS.filter((c) => colMap[c] !== undefined && records.length && records.every((r) => !r[c]));
+  const hasPriorityCol = colMap.priority !== undefined && records.some((r) => r.priority !== '');
   const mapping = COLUMNS.map((c) => ({
     field: c,
     source: colMap[c] === undefined ? null : `${colLetter(colMap[c])}${positional ? '' : ` “${clean(headerNames[colMap[c]])}”`}`
   }));
-  return { records, missing, skipped, positional, blankCols, mapping };
+  return { records, missing, skipped, positional, blankCols, mapping, hasPriorityCol };
+}
+
+/** Read a priority cell: number, null (blank) or NaN (not usable: text or 0). */
+function parsePriorityCell(raw) {
+  const s = clean(raw).replace(/,/g, '');
+  if (s === '') return null;
+  const n = Number(s);
+  return Number.isFinite(n) && n !== 0 ? n : NaN;
+}
+
+/**
+ * Turn Excel records into items with final priorities.
+ *  - positive number : enabled; sorted by the number (ties keep row order), then renumbered 1..n
+ *  - negative number : disabled; keeps its value as -original (rounded to a whole number)
+ *  - blank / invalid : enabled, placed after the numbered items in row order
+ *  - no priority column at all : row order (same as before)
+ */
+function assignPriorities(records) {
+  const rows = records.map((r, row) => ({ r, row, p: parsePriorityCell(r.priority) }));
+  const numbered = rows.filter((x) => typeof x.p === 'number' && x.p > 0).sort((a, b) => a.p - b.p || a.row - b.row);
+  const unnumbered = rows.filter((x) => x.p === null || Number.isNaN(x.p));
+  const disabled = rows.filter((x) => typeof x.p === 'number' && x.p < 0);
+
+  const stats = {
+    numbered: numbered.length,
+    blank: rows.filter((x) => x.p === null).length,
+    invalid: rows.filter((x) => Number.isNaN(x.p)).map((x) => x.r.priority),
+    disabled: disabled.length,
+    renumbered: false
+  };
+
+  const make = (x, priority) => ({
+    id: newId(),
+    label: x.r.label, location: x.r.location, block: x.r.block, floor: x.r.floor, unit: x.r.unit,
+    note: x.r.note, priority,
+    sourcePriority: x.r.priority                     // only used for the preview; not stored
+  });
+
+  const items = [];
+  [...numbered, ...unnumbered].forEach((x, i) => {
+    if (typeof x.p === 'number' && x.p !== i + 1) stats.renumbered = true;
+    items.push(make(x, i + 1));
+  });
+  disabled.forEach((x) => items.push(make(x, -Math.max(1, Math.round(Math.abs(x.p))))));
+  return { items, stats };
 }
 
 async function replaceDataset(newItems, reason) {
@@ -229,12 +277,21 @@ async function replaceDataset(newItems, reason) {
   return current.length;
 }
 
-function previewTable(records, mapping) {
-  const head = mapping.map((m) => `<th>${esc(ATTR_LABEL[m.field])}<small>${m.source ? 'from ' + esc(m.source) : 'not found'}</small></th>`).join('');
-  const body = records.slice(0, 5).map((r) =>
-    '<tr>' + COLUMNS.map((c) => (r[c] ? `<td>${esc(r[c])}</td>` : '<td class="blank">blank</td>')).join('') + '</tr>').join('');
+/** Preview of the first items in their FINAL order (enabled by priority, then disabled). */
+function previewTable(items, mapping, showSource) {
+  const head = mapping.map((m) => `<th>${esc(ATTR_LABEL[m.field])}<small>${m.source ? 'from ' + esc(m.source) : (m.field === 'priority' ? 'from row order' : 'not found')}</small></th>`).join('');
+  const ordered = [...items.filter((i) => i.priority > 0), ...items.filter((i) => i.priority < 0)];
+  const cell = (it, c) => {
+    if (c === 'priority') {
+      const src = clean(it.sourcePriority);
+      const changed = showSource && src !== String(it.priority);
+      return `<td><b>${it.priority}</b>${it.priority < 0 ? ' (disabled)' : ''}${changed ? ` <span class="muted">← ${src === '' ? 'blank' : esc(src)}</span>` : ''}</td>`;
+    }
+    return it[c] ? `<td>${esc(it[c])}</td>` : '<td class="blank">blank</td>';
+  };
+  const body = ordered.slice(0, 6).map((it) => '<tr>' + COLUMNS.map((c) => cell(it, c)).join('') + '</tr>').join('');
   return `<div class="map-table-wrap"><table class="map-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>
-          ${records.length > 5 ? `<p class="muted small">…and ${records.length - 5} more rows.</p>` : ''}`;
+          ${items.length > 6 ? `<p class="muted small">…and ${items.length - 6} more items (shown in final priority order).</p>` : ''}`;
 }
 
 async function initiateFromFile(file) {
@@ -247,27 +304,46 @@ async function initiateFromFile(file) {
     await ask('Cannot read this file', `<p>${esc(e.message || e)}</p>`, 'OK', 'Close');
     return;
   }
-  const { records, missing, skipped, positional, blankCols, mapping } = parsed;
+  const { records, missing, skipped, positional, blankCols, mapping, hasPriorityCol } = parsed;
   if (!records.length) { toast('No rows with a label were found.'); return; }
 
+  const { items: newItems, stats } = hasPriorityCol
+    ? assignPriorities(records)
+    : assignPriorities(records.map((r) => ({ ...r, priority: '' })));   // no column → row order
+
   const warnings = [];
-  if (positional) warnings.push('No header row was found, so columns A–F were read as label, location, block, floor, unit, note.');
-  const missingNonNote = missing.filter((c) => c !== 'note');
-  if (missingNonNote.length) warnings.push(`Column(s) not found: <b>${missingNonNote.map((c) => esc(ATTR_LABEL[c])).join(', ')}</b> – they will be blank and can’t be used to filter.`);
+  const infos = [];
+  if (positional) warnings.push('No header row was found, so columns A–G were read as label, location, block, floor, unit, note, priority.');
+  const missingRequired = missing.filter((c) => c !== 'note' && c !== 'priority');
+  if (missingRequired.length) warnings.push(`Column(s) not found: <b>${missingRequired.map((c) => esc(ATTR_LABEL[c])).join(', ')}</b> – they will be blank and can’t be used to filter.`);
   if (blankCols.length) warnings.push(`Column(s) with no values: <b>${blankCols.map((c) => esc(ATTR_LABEL[c])).join(', ')}</b>.`);
   if (skipped) warnings.push(`${skipped} row(s) without a label will be skipped.`);
+
+  if (hasPriorityCol) {
+    infos.push(`Order is taken from the <b>Priority</b> column.`);
+    if (stats.renumbered) infos.push('Active items are renumbered <b>1, 2, 3…</b> in that order, so gaps, duplicates and decimals are removed. Duplicates keep their row order.');
+    if (stats.blank) infos.push(`${stats.blank} item(s) with a blank priority are placed after the numbered items, in row order.`);
+    if (stats.disabled) infos.push(`${stats.disabled} item(s) with a negative priority will be loaded as <b>disabled</b>.`);
+    if (stats.invalid.length) {
+      const ex = [...new Set(stats.invalid)].slice(0, 3).map((v) => `“${esc(v)}”`).join(', ');
+      warnings.push(`${stats.invalid.length} priority value(s) aren’t usable numbers (e.g. ${ex}; 0 isn’t allowed). Those items are placed after the numbered items.`);
+    }
+  } else {
+    infos.push('No priority values found, so <b>row order</b> sets the priority (first row = 1).');
+  }
   const withNotes = records.filter((r) => r.note).length;
 
   const ok = await ask('Initiate data?',
     `<p>Found <b>${records.length}</b> items in “${esc(file.name)}”${withNotes ? `, ${withNotes} with notes` : ''}. Please check the columns below are read correctly.</p>
      ${warnings.map((w) => `<p class="warn">⚠︎ ${w}</p>`).join('')}
-     ${previewTable(records, mapping)}
+     ${infos.map((t) => `<p class="small">ℹ︎ ${t}</p>`).join('')}
+     ${previewTable(newItems, mapping, hasPriorityCol)}
      <p>${state.items.length
         ? `The current <b>${state.items.length}</b> items (including their notes) will be <b>backed up</b>, then the dataset will be <b>completely replaced</b>.`
         : 'This will become the new dataset.'}</p>`, 'Replace data');
   if (!ok) return;
 
-  const newItems = records.map((r, i) => ({ id: newId(), ...r, priority: i + 1 }));
+  newItems.forEach((i) => { delete i.sourcePriority; });
   try {
     const backedUp = await replaceDataset(newItems, `Before initiating from "${file.name}"`);
     requestPersistence();
@@ -312,11 +388,11 @@ async function downloadJSON(obj, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-const exportPayload = (items, extra = {}) => ({ app: 'priority-list', format: 2, exportedAt: new Date().toISOString(), ...extra, items: cloneItems(items) });
-function exportCurrent() { downloadJSON(exportPayload(state.items), `priority-list-data-${stamp()}.json`); }
+const exportPayload = (items, extra = {}) => ({ app: 'priority-deck', format: 2, exportedAt: new Date().toISOString(), ...extra, items: cloneItems(items) });
+function exportCurrent() { downloadJSON(exportPayload(state.items), `priority-deck-data-${stamp()}.json`); }
 function exportBackup(b) {
   downloadJSON(exportPayload(b.items, { backupCreatedAt: b.createdAt, reason: b.reason }),
-    `priority-list-backup-${stamp(new Date(b.createdAt))}.json`);
+    `priority-deck-backup-${stamp(new Date(b.createdAt))}.json`);
 }
 
 function validateItems(arr) {
@@ -646,7 +722,7 @@ function renderFilterFields() {
   const note = $('#filterNoData');
   if (emptyCols.length === ATTRS.length) {
     note.hidden = false;
-    note.innerHTML = 'Your current items have <b>no location, block or layer values</b> (for example, data carried over from the older text version, or an Excel file whose column names weren’t recognised). Use <b>⋯ → Initiate data</b> with your Excel file to load these columns.';
+    note.innerHTML = 'Your current items have <b>no location, block, floor or unit values</b> (for example, data carried over from the older text version, or an Excel file whose column names weren’t recognised). Use <b>⋯ → Initiate data</b> with your Excel file to load these columns.';
   } else note.hidden = true;
 
   ATTRS.forEach((field) => {
@@ -968,6 +1044,9 @@ async function init() {
   ['#dataPanel', '#filterDialog'].forEach((sel) => {
     $(sel).addEventListener('click', (e) => { if (e.target === $(sel)) $(sel).close(); });
   });
+
+  if (isIOS() && !isStandalone() && !localStorage.getItem('installHintDismissed')) $('#installBanner').hidden = false;
+  $('#installDismiss').onclick = () => { $('#installBanner').hidden = true; localStorage.setItem('installHintDismissed', '1'); };
 
   render();
   requestPersistence();
