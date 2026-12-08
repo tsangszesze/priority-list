@@ -4,11 +4,12 @@
  *             priority > 0 = enabled, priority < 0 = disabled (-original)
  *   backups : { id(auto), createdAt, reason, items[] }
  *   meta    : key/value  (mode, currentId, lastIndex, filters)
+ *             filters = { status?: 'active'|'disabled', location?, block?, floor?, unit? }
  * Day/Night choice is kept in localStorage('theme') so it applies before first paint.
  */
 'use strict';
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 const DB_NAME = 'priority-list';
 const DB_VERSION = 1;
 const ATTRS = ['location', 'block', 'floor', 'unit'];
@@ -534,9 +535,20 @@ function editNote(id) {
    8. Rendering
    ========================================================= */
 function setMode(mode) {
+  const from = state.mode;
   state.mode = mode;
   setMeta('mode', mode);
+  if (mode === 'slides' && from === 'list') goToFirstSlide();   // always start at priority 1
   render();
+}
+
+/** Point Slide mode at the first active item (lowest priority number). */
+function goToFirstSlide() {
+  const first = enabledItems()[0];
+  state.currentId = first ? first.id : null;
+  state.lastIndex = 0;
+  setMeta('currentId', state.currentId);
+  setMeta('lastIndex', 0);
 }
 
 function render() {
@@ -690,11 +702,16 @@ function setupSwipe() {
 
 /* ---------- Filtering (list mode) ---------- */
 const hasKey = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const STATUS_LABEL = { active: 'Active', disabled: 'Disabled' };
 const activeFilterKeys = (f = state.filters) => ATTRS.filter((k) => hasKey(f, k));
+const hasStatus = (f = state.filters) => f.status === 'active' || f.status === 'disabled';
+const statusOf = (item) => (item.priority > 0 ? 'active' : 'disabled');
 function matches(item, filters = state.filters, except = null) {
+  if (except !== 'status' && hasStatus(filters) && statusOf(item) !== filters.status) return false;
   return activeFilterKeys(filters).every((k) => k === except || clean(item[k]) === filters[k]);
 }
-const isFiltered = () => activeFilterKeys().length > 0;
+const filterCount = (f = state.filters) => activeFilterKeys(f).length + (hasStatus(f) ? 1 : 0);
+const isFiltered = () => filterCount() > 0;
 const naturalSort = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 
 function distinctValues(field, filters) {
@@ -724,6 +741,27 @@ function renderFilterFields() {
     note.hidden = false;
     note.innerHTML = 'Your current items have <b>no location, block, floor or unit values</b> (for example, data carried over from the older text version, or an Excel file whose column names weren’t recognised). Use <b>⋯ → Initiate data</b> with your Excel file to load these columns.';
   } else note.hidden = true;
+
+  // Status (Active / Disabled)
+  {
+    const lab = document.createElement('label');
+    lab.textContent = 'Status';
+    const sel = document.createElement('select');
+    sel.dataset.field = 'status';
+    const pool = state.items.filter((it) => matches(it, draftFilters, 'status'));
+    const nAct = pool.filter((it) => statusOf(it) === 'active').length;
+    sel.appendChild(new Option(`All (${pool.length})`, 'all'));
+    sel.appendChild(new Option(`Active (${nAct})`, 'active'));
+    sel.appendChild(new Option(`Disabled (${pool.length - nAct})`, 'disabled'));
+    sel.value = hasStatus(draftFilters) ? draftFilters.status : 'all';
+    sel.classList.toggle('active', hasStatus(draftFilters));
+    sel.addEventListener('change', () => {
+      if (sel.value === 'all') delete draftFilters.status; else draftFilters.status = sel.value;
+      renderFilterFields();
+    });
+    lab.appendChild(sel);
+    box.appendChild(lab);
+  }
 
   ATTRS.forEach((field) => {
     const lab = document.createElement('label');
@@ -768,10 +806,19 @@ function applyFilters(f) {
 
 function renderFilterBar() {
   const keys = activeFilterKeys();
-  $('#filterCount').hidden = !keys.length;
-  $('#filterCount').textContent = keys.length;
+  const total = filterCount();
+  $('#filterCount').hidden = !total;
+  $('#filterCount').textContent = total;
   const chips = $('#filterChips');
   chips.innerHTML = '';
+  if (hasStatus()) {
+    const c = document.createElement('button');
+    c.className = 'chip';
+    c.innerHTML = `Status: <b>${STATUS_LABEL[state.filters.status]}</b> ✕`;
+    c.setAttribute('aria-label', 'Remove status filter');
+    c.onclick = () => { const f = { ...state.filters }; delete f.status; applyFilters(f); };
+    chips.appendChild(c);
+  }
   keys.forEach((k) => {
     const c = document.createElement('button');
     c.className = 'chip';
@@ -780,14 +827,14 @@ function renderFilterBar() {
     c.onclick = () => { const f = { ...state.filters }; delete f[k]; applyFilters(f); };
     chips.appendChild(c);
   });
-  if (keys.length > 1) {
+  if (total > 1) {
     const clr = document.createElement('button');
     clr.className = 'link-btn'; clr.textContent = 'Clear all';
     clr.onclick = () => applyFilters({});
     chips.appendChild(clr);
   }
   const shown = state.items.filter((i) => matches(i)).length;
-  $('#filterSummary').hidden = !keys.length;
+  $('#filterSummary').hidden = !total;
   $('#filterSummary').textContent = `Showing ${shown} of ${state.items.length} items. Dragging reorders the shown items among themselves.`;
 }
 
@@ -856,6 +903,8 @@ function renderList() {
   if (!dis.length) dl.innerHTML = `<li class="empty-row">${f ? 'No disabled items match the filter.' : 'Nothing disabled.'}</li>`;
   $('#activeCount').textContent = act.length;
   $('#disabledCount').textContent = dis.length;
+  $('#activeSection').hidden = state.filters.status === 'disabled';
+  $('#disabledSection').hidden = state.filters.status === 'active';
 }
 
 function startDrag(e, row) {
@@ -1013,6 +1062,7 @@ async function init() {
     const f = (await getMeta('filters')) || {};
     state.filters = {};
     ATTRS.forEach((k) => { if (hasKey(f, k) && typeof f[k] === 'string') state.filters[k] = f[k]; });
+    if (hasStatus(f)) state.filters.status = f.status;
     if (needsUpgrade && state.items.length) persist();
   } catch (e) {
     console.error(e);
