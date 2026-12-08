@@ -1,5 +1,5 @@
-/* Priority Deck – offline PWA  (v2.3)
- * Data model (IndexedDB "priority-deck"):
+/* Priority List – offline PWA  (v2.3)
+ * Data model (IndexedDB "priority-list"):
  *   items   : { id, label, location, block, floor, unit, note, priority }
  *             priority > 0 = enabled, priority < 0 = disabled (-original)
  *   backups : { id(auto), createdAt, reason, items[] }
@@ -9,7 +9,7 @@
 'use strict';
 
 const APP_VERSION = '2.3.0';
-const DB_NAME = 'priority-deck';
+const DB_NAME = 'priority-list';
 const DB_VERSION = 1;
 const ATTRS = ['location', 'block', 'floor', 'unit'];
 const COLUMNS = ['label', ...ATTRS, 'note', 'priority'];           // Excel columns (note + priority optional)
@@ -388,11 +388,11 @@ async function downloadJSON(obj, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-const exportPayload = (items, extra = {}) => ({ app: 'priority-deck', format: 2, exportedAt: new Date().toISOString(), ...extra, items: cloneItems(items) });
-function exportCurrent() { downloadJSON(exportPayload(state.items), `priority-deck-data-${stamp()}.json`); }
+const exportPayload = (items, extra = {}) => ({ app: 'priority-list', format: 2, exportedAt: new Date().toISOString(), ...extra, items: cloneItems(items) });
+function exportCurrent() { downloadJSON(exportPayload(state.items), `priority-list-data-${stamp()}.json`); }
 function exportBackup(b) {
   downloadJSON(exportPayload(b.items, { backupCreatedAt: b.createdAt, reason: b.reason }),
-    `priority-deck-backup-${stamp(new Date(b.createdAt))}.json`);
+    `priority-list-backup-${stamp(new Date(b.createdAt))}.json`);
 }
 
 function validateItems(arr) {
@@ -1044,9 +1044,6 @@ async function init() {
   ['#dataPanel', '#filterDialog'].forEach((sel) => {
     $(sel).addEventListener('click', (e) => { if (e.target === $(sel)) $(sel).close(); });
   });
-
-  if (isIOS() && !isStandalone() && !localStorage.getItem('installHintDismissed')) $('#installBanner').hidden = false;
-  $('#installDismiss').onclick = () => { $('#installBanner').hidden = true; localStorage.setItem('installHintDismissed', '1'); };
 
   render();
   requestPersistence();
