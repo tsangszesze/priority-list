@@ -969,9 +969,6 @@ async function init() {
     $(sel).addEventListener('click', (e) => { if (e.target === $(sel)) $(sel).close(); });
   });
 
-  if (isIOS() && !isStandalone() && !localStorage.getItem('installHintDismissed')) $('#installBanner').hidden = false;
-  $('#installDismiss').onclick = () => { $('#installBanner').hidden = true; localStorage.setItem('installHintDismissed', '1'); };
-
   render();
   requestPersistence();
   setupServiceWorker();
