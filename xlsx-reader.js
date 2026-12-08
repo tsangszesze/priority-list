@@ -27,15 +27,15 @@ const XlsxReader = (() => {
       const extraLen = dv.getUint16(p + 30, true);
       const commentLen = dv.getUint16(p + 32, true);
       const localOffset = dv.getUint32(p + 42, true);
-      const name = td.decode(new Uint8Array(buf, p + 46, nameLen));
-      entries[name.replace(/^\//, '')] = { method, csize, localOffset };
+      const name = td.decode(new Uint8Array(buf, p + 46, nameLen)).replace(/\\/g, '/').replace(/^\//, '');
+      entries[name.toLowerCase()] = { method, csize, localOffset };
       p += 46 + nameLen + extraLen + commentLen;
     }
     return entries;
   }
 
   async function readEntry(buf, entries, name) {
-    const e = entries[name];
+    const e = entries[String(name).replace(/^\//, '').toLowerCase()];
     if (!e) return null;
     const dv = new DataView(buf);
     const nameLen = dv.getUint16(e.localOffset + 26, true);
@@ -54,36 +54,42 @@ const XlsxReader = (() => {
   /* ---------- XML helpers ---------- */
   const parseXml = (s) => new DOMParser().parseFromString(s, 'application/xml');
   const byTag = (node, tag) => Array.from(node.getElementsByTagNameNS('*', tag));
-  const textOf = (node) => byTag(node, 't').map((t) => t.textContent).join('');
+  const textOf = (node) => byTag(node, 't')
+    .filter((t) => !(t.parentNode && t.parentNode.localName === 'rPh'))
+    .map((t) => t.textContent).join('');
 
-  function colIndex(ref) {            // "C12" -> 2
-    const m = /^([A-Z]+)/.exec(ref || '');
+  function colIndex(ref) {
+    const m = /^\$?([A-Za-z]+)/.exec(ref || '');
     if (!m) return -1;
     let n = 0;
-    for (const ch of m[1]) n = n * 26 + (ch.charCodeAt(0) - 64);
+    for (const ch of m[1].toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
     return n - 1;
   }
 
-  function formatNumber(v) {          // avoid 0.30000000000000004 style output
+  function formatNumber(v) {
     const n = Number(v);
     if (!Number.isFinite(n)) return v;
     return String(Number.isInteger(n) ? n : parseFloat(n.toPrecision(12)));
   }
 
   /* ---------- Workbook ---------- */
+  async function relsTarget(buf, entries, relsPath, base, predicate) {
+    const xml = await readEntry(buf, entries, relsPath);
+    if (!xml) return null;
+    const rel = byTag(parseXml(xml), 'Relationship').find(predicate);
+    if (!rel) return null;
+    const t = rel.getAttribute('Target');
+    return t.startsWith('/') ? t.slice(1) : base + t;
+  }
+
   async function firstSheetPath(buf, entries) {
     try {
       const wb = parseXml(await readEntry(buf, entries, 'xl/workbook.xml'));
       const sheet = byTag(wb, 'sheet')[0];
       const rid = sheet && (sheet.getAttribute('r:id') ||
         sheet.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id'));
-      const rels = parseXml(await readEntry(buf, entries, 'xl/_rels/workbook.xml.rels'));
-      const rel = byTag(rels, 'Relationship').find((r) => r.getAttribute('Id') === rid);
-      if (rel) {
-        let target = rel.getAttribute('Target');
-        target = target.startsWith('/') ? target.slice(1) : 'xl/' + target;
-        if (entries[target]) return target;
-      }
+      const target = await relsTarget(buf, entries, 'xl/_rels/workbook.xml.rels', 'xl/', (r) => r.getAttribute('Id') === rid);
+      if (target && entries[target.toLowerCase()]) return target;
     } catch { /* fall through */ }
     if (entries['xl/worksheets/sheet1.xml']) return 'xl/worksheets/sheet1.xml';
     const any = Object.keys(entries).find((k) => /^xl\/worksheets\/[^/]+\.xml$/.test(k));
@@ -91,11 +97,17 @@ const XlsxReader = (() => {
     return any;
   }
 
+  async function sharedStringsPath(buf, entries) {
+    const t = await relsTarget(buf, entries, 'xl/_rels/workbook.xml.rels', 'xl/',
+      (r) => /sharedStrings$/i.test(r.getAttribute('Type') || ''));
+    return t || 'xl/sharedStrings.xml';
+  }
+
   async function read(arrayBuffer) {
     const entries = readZipDirectory(arrayBuffer);
     if (!entries['xl/workbook.xml']) throw new Error('This is not an Excel .xlsx workbook. (Old .xls files are not supported – save as .xlsx.)');
 
-    const sstXml = await readEntry(arrayBuffer, entries, 'xl/sharedStrings.xml');
+    const sstXml = await readEntry(arrayBuffer, entries, await sharedStringsPath(arrayBuffer, entries));
     const shared = sstXml ? byTag(parseXml(sstXml), 'si').map(textOf) : [];
 
     const sheetXml = await readEntry(arrayBuffer, entries, await firstSheetPath(arrayBuffer, entries));
@@ -119,7 +131,7 @@ const XlsxReader = (() => {
         else if (type === 'b') val = v === '1' ? 'TRUE' : 'FALSE';
         else if (type === 'str' || type === 'e') val = v;
         else val = v === '' ? '' : formatNumber(v);
-        row[ci] = String(val).trim();
+        row[ci] = String(val).replace(/\u00a0/g, ' ').trim();
       });
       for (let k = 0; k < row.length; k++) if (row[k] === undefined) row[k] = '';
       rows[rowIdx] = row;

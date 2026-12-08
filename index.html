@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Priority Deck</title>
+  <title>Priority List</title>
 
   <!-- Apply the saved Day/Night choice before the page draws (no flash) -->
   <script>
@@ -17,11 +17,11 @@
 
   <!-- PWA / iOS Home Screen settings -->
   <link rel="manifest" href="manifest.webmanifest">
-  <meta name="theme-color" content="#1f4e79">
+  <meta name="theme-color" content="#ffffff">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="Priority Deck">
+  <meta name="apple-mobile-web-app-title" content="Priority List">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
 
@@ -29,7 +29,8 @@
 </head>
 <body>
   <header class="topbar">
-    <h1 class="title">Priority Deck</h1>
+    <img class="app-logo" src="icons/icon-192.png" alt="" width="28" height="28">
+    <h1 class="title">Priority List</h1>
     <div class="segmented" role="tablist" aria-label="View mode">
       <button id="modeSlides" role="tab" aria-selected="true">Slides</button>
       <button id="modeList" role="tab" aria-selected="false">List</button>
@@ -48,14 +49,12 @@
   </div>
 
   <main>
-    <!-- Empty state -->
     <section id="emptyView" class="empty" hidden>
       <p class="empty-title">No items yet</p>
-      <p>Load an <b>Excel (.xlsx)</b> file with the columns<br><b>label, location, block, layer1, layer2</b>.<br>The first data row becomes priority 1.</p>
+      <p>Load an <b>Excel (.xlsx)</b> file with the columns<br><b>label, location, block, layer1, layer2, note</b>.<br>The first data row becomes priority 1.</p>
       <button class="primary" data-action="initiate">Initiate data…</button>
     </section>
 
-    <!-- Slide mode -->
     <section id="slidesView" class="slides-view" hidden>
       <div id="slideViewport" class="slide-viewport">
         <div id="slideTrack" class="slide-track">
@@ -75,7 +74,6 @@
       <p id="slidesAllDisabled" class="muted center" hidden>All items are disabled. Switch to <b>List</b> to enable some.</p>
     </section>
 
-    <!-- List mode -->
     <section id="listView" class="list-view" hidden>
       <div class="filter-bar">
         <button id="filterBtn" class="filter-btn">
@@ -86,7 +84,7 @@
       <p id="filterSummary" class="hint" hidden></p>
 
       <h2 class="section-title">Active <span id="activeCount" class="pill">0</span></h2>
-      <p class="hint">Drag ≡ to reorder · tap the number to change priority · tap ✎ for a note</p>
+      <p class="hint">Drag ≡ to reorder · tap the number to change priority · tap <b>Edit</b> for the note</p>
       <ul id="activeList" class="item-list"></ul>
       <h2 class="section-title">Disabled <span id="disabledCount" class="pill">0</span></h2>
       <ul id="disabledList" class="item-list disabled-list"></ul>
@@ -96,7 +94,6 @@
   <div id="saveStatus" class="save-status" aria-live="polite"></div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <!-- Data & settings panel -->
   <dialog id="dataPanel" class="panel">
     <div class="panel-head">
       <h2>Data &amp; settings</h2>
@@ -104,7 +101,7 @@
     </div>
     <div class="panel-body">
       <h3>Appearance</h3>
-      <div class="segmented segmented-full" id="themeSeg" role="radiogroup" aria-label="Appearance">
+      <div class="segmented segmented-full" role="radiogroup" aria-label="Appearance">
         <button data-theme-choice="light" role="radio">☀︎ Day</button>
         <button data-theme-choice="dark" role="radio">☾ Night</button>
         <button data-theme-choice="auto" role="radio">Auto</button>
@@ -115,7 +112,7 @@
 
       <h3>Dataset</h3>
       <button class="primary block" data-action="initiate">Initiate data from Excel (.xlsx)…</button>
-      <p class="muted small">Columns: <b>label, location, block, layer1, layer2</b> (header row required). The current data is backed up first, then replaced completely. Notes start empty.</p>
+      <p class="muted small">Columns: <b>label, location, block, layer1, layer2, note</b> (header row required; note is optional). The current data is backed up first, then replaced completely.</p>
       <button class="block" id="exportCurrentBtn">Export current data (.json)</button>
       <button class="block" id="importBackupBtn">Restore from a backup file (.json)…</button>
 
@@ -126,7 +123,6 @@
     </div>
   </dialog>
 
-  <!-- Filter pop-up -->
   <dialog id="filterDialog" class="panel">
     <div class="panel-head">
       <h2>Filter items</h2>
@@ -134,6 +130,7 @@
     </div>
     <div class="panel-body">
       <p class="muted small">Pick a value for one column or several. Only items matching <b>all</b> chosen values are shown.</p>
+      <p id="filterNoData" class="warn-box" hidden></p>
       <div id="filterFields" class="filter-fields"></div>
       <p id="filterPreview" class="filter-preview"></p>
       <div class="ask-actions">
@@ -143,10 +140,9 @@
     </div>
   </dialog>
 
-  <!-- Note editor -->
   <dialog id="noteDialog" class="ask">
     <form method="dialog">
-      <h2>Note</h2>
+      <h2>Edit note</h2>
       <p id="noteFor" class="muted small"></p>
       <textarea id="noteInput" rows="4" placeholder="Add a note for this item…"></textarea>
       <div class="ask-actions">
@@ -158,8 +154,7 @@
     </form>
   </dialog>
 
-  <!-- Generic confirm dialog -->
-  <dialog id="askDialog" class="ask">
+  <dialog id="askDialog" class="ask ask-wide">
     <form method="dialog">
       <h2 id="askTitle"></h2>
       <div id="askBody"></div>

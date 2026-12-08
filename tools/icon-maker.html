@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Priority List – Icon maker</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Arial, sans-serif; max-width: 720px; margin: 30px auto; padding: 0 16px; color: #1f1a12; }
+  h1 { font-size: 22px; }
+  .box { border: 2px dashed #f0c36e; border-radius: 14px; padding: 24px; text-align: center; background: #fff8ea; }
+  .row { display: flex; gap: 18px; flex-wrap: wrap; margin: 18px 0; align-items: flex-end; }
+  .row figure { margin: 0; text-align: center; font-size: 13px; color: #555; }
+  canvas { border: 1px solid #ddd; border-radius: 12px; display: block; margin-bottom: 6px; background: #fff; }
+  button { font: inherit; font-weight: 600; padding: 10px 16px; border-radius: 10px; border: 1px solid #feca7a; background: #feca7a; color: #3b2600; cursor: pointer; }
+  label { font-size: 14px; }
+  ol { line-height: 1.6; }
+  .note { font-size: 13px; color: #666; }
+</style>
+</head>
+<body>
+<h1>Icon maker for Priority List</h1>
+<p>This page turns your <b>.ico</b> (or .png / .jpg) into the three PNG icons the app needs. It runs entirely in your browser, and nothing is uploaded.</p>
+
+<div class="box">
+  <input type="file" id="file" accept=".ico,image/png,image/jpeg,image/x-icon,image/vnd.microsoft.icon">
+  <p class="note">Tip: open this page in Edge or Chrome on Windows, or Safari/Chrome on Mac.</p>
+</div>
+
+<p>
+  <label>Background: <input type="color" id="bg" value="#ffffff"></label>
+  &nbsp; <label><input type="checkbox" id="transparentBg"> Keep transparent (not recommended – iOS shows black)</label>
+  &nbsp; <label>Padding: <input type="range" id="pad" min="0" max="25" value="10"> <span id="padVal">10</span>%</label>
+</p>
+
+<div class="row" id="previews"></div>
+<div id="actions" hidden><button id="dlAll">Download all 3 icons</button></div>
+
+<h2>Then</h2>
+<ol>
+  <li>Put the 3 downloaded files into the app's <code>icons</code> folder, replacing the old ones. Keep these exact names: <code>apple-touch-icon.png</code>, <code>icon-192.png</code>, <code>icon-512.png</code>.</li>
+  <li>Change <code>VERSION</code> in <code>sw.js</code> and upload the changes.</li>
+  <li>On the iPhone/iPad, <b>export your data first</b> (⋯ → Export current data). Then remove the old Home Screen icon and add the app again from Safari, because iOS only reads the icon when the app is added. Finally, restore your data (⋯ → Restore from a backup file).</li>
+</ol>
+
+<script>
+const SIZES = [
+  { name: 'apple-touch-icon.png', size: 180 },
+  { name: 'icon-192.png', size: 192 },
+  { name: 'icon-512.png', size: 512 }
+];
+let img = null;
+const $ = (s) => document.querySelector(s);
+
+function draw() {
+  if (!img) return;
+  const box = $('#previews'); box.innerHTML = '';
+  const pad = Number($('#pad').value) / 100;
+  $('#padVal').textContent = $('#pad').value;
+  SIZES.forEach((s) => {
+    const c = document.createElement('canvas');
+    c.width = c.height = s.size;
+    c.dataset.name = s.name;
+    const ctx = c.getContext('2d');
+    if (!$('#transparentBg').checked) { ctx.fillStyle = $('#bg').value; ctx.fillRect(0, 0, s.size, s.size); }
+    const inner = s.size * (1 - 2 * pad);
+    const ratio = Math.min(inner / img.naturalWidth, inner / img.naturalHeight);
+    const w = img.naturalWidth * ratio, h = img.naturalHeight * ratio;
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, (s.size - w) / 2, (s.size - h) / 2, w, h);
+    c.style.width = c.style.height = Math.min(s.size, 128) + 'px';
+    const fig = document.createElement('figure');
+    fig.append(c, document.createTextNode(`${s.name} (${s.size}×${s.size})`));
+    box.appendChild(fig);
+  });
+  $('#actions').hidden = false;
+}
+
+$('#file').addEventListener('change', (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const i = new Image();
+  i.onload = () => {
+    img = i;
+    if (i.naturalWidth < 128) alert(`Note: the largest image inside this file is only ${i.naturalWidth}×${i.naturalHeight}px, so the icons may look blurry. A 256px or larger source looks best.`);
+    draw();
+  };
+  i.onerror = () => alert('This browser could not open that file. Try Edge/Chrome, or convert the .ico to .png first.');
+  i.src = URL.createObjectURL(f);
+});
+['#bg', '#pad', '#transparentBg'].forEach((s) => $(s).addEventListener('input', draw));
+
+$('#dlAll').addEventListener('click', async () => {
+  for (const c of document.querySelectorAll('#previews canvas')) {
+    const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = c.dataset.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    await new Promise((r) => setTimeout(r, 400));
+  }
+});
+</script>
+</body>
+</html>

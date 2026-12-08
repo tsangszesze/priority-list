@@ -1,4 +1,4 @@
-/* Priority Deck – offline PWA  (v2)
+/* Priority List – offline PWA  (v2.2)
  * Data model (IndexedDB "priority-deck"):
  *   items   : { id, label, location, block, layer1, layer2, note, priority }
  *             priority > 0 = enabled, priority < 0 = disabled (-original)
@@ -8,12 +8,21 @@
  */
 'use strict';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.2.0';
 const DB_NAME = 'priority-deck';
-const DB_VERSION = 1;                 // stores unchanged; old v1 items are converted on load
-const ATTRS = ['location', 'block', 'layer1', 'layer2'];          // filterable columns
-const COLUMNS = ['label', ...ATTRS];                               // Excel columns
-const ATTR_LABEL = { label: 'Label', location: 'Location', block: 'Block', layer1: 'Layer 1', layer2: 'Layer 2' };
+const DB_VERSION = 1;
+const ATTRS = ['location', 'block', 'layer1', 'layer2'];
+const COLUMNS = ['label', ...ATTRS, 'note'];
+const ATTR_LABEL = { label: 'Label', location: 'Location', block: 'Block', layer1: 'Layer 1', layer2: 'Layer 2', note: 'Note' };
+const HEADER_ALIASES = {
+  label: ['label', 'name', 'item', 'title'],
+  location: ['location', 'loc', 'site'],
+  block: ['block', 'blk', 'building'],
+  layer1: ['layer1', 'l1', 'level1', 'layeri', 'layerone'],
+  layer2: ['layer2', 'l2', 'level2', 'layerii', 'layertwo'],
+  note: ['note', 'notes', 'remark', 'remarks', 'description', 'comment', 'comments']
+};
+const THEME_BAR = { light: '#ffffff', dark: '#1c2128' };
 
 const state = { items: [], mode: 'slides', currentId: null, lastIndex: 0, backups: [], filters: {} };
 let db = null;
@@ -37,7 +46,6 @@ function openDB() {
 }
 const reqP = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 
-/** Run fn inside one transaction; resolves only after the data is committed. */
 function tx(stores, mode, fn) {
   return new Promise((resolve, reject) => {
     const t = db.transaction(stores, mode);
@@ -54,20 +62,19 @@ const setMeta = (key, value) => tx(['meta'], 'readwrite', (t) => t.objectStore('
 
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const str = (v) => (v === undefined || v === null ? '' : String(v));
+const clean = (v) => str(v).replace(/\u00a0/g, ' ').trim();
 
-/** Accepts current and older (v1: {text}) item shapes and returns a clean record. */
 function normalizeItem(i) {
   return {
     id: str(i.id) || newId(),
-    label: str(i.label !== undefined ? i.label : i.text),
-    location: str(i.location), block: str(i.block), layer1: str(i.layer1), layer2: str(i.layer2),
-    note: str(i.note),
+    label: clean(i.label !== undefined ? i.label : i.text),
+    location: clean(i.location), block: clean(i.block), layer1: clean(i.layer1), layer2: clean(i.layer2),
+    note: str(i.note).trim(),
     priority: Number(i.priority)
   };
 }
 const cloneItems = (arr) => arr.map(normalizeItem);
 
-/* Saves are queued so they are written in order, each as one atomic transaction. */
 let saveChain = Promise.resolve();
 function persist() {
   const snapshot = cloneItems(state.items);
@@ -89,10 +96,8 @@ const enabledItems = () => state.items.filter((i) => i.priority > 0).sort((a, b)
 const disabledItems = () => state.items.filter((i) => i.priority < 0).sort((a, b) => Math.abs(a.priority) - Math.abs(b.priority));
 const findItem = (id) => state.items.find((i) => i.id === id);
 
-/** Renumber enabled items 1..n in the given order. */
 function renumber(ordered) { ordered.forEach((it, idx) => { it.priority = idx + 1; }); }
 
-/** Reorder only the visible (filtered) items; hidden items keep their positions. */
 function reorderSubset(newVisibleIds) {
   const full = enabledItems();
   const visible = new Set(newVisibleIds);
@@ -105,21 +110,20 @@ function reorderSubset(newVisibleIds) {
 function disableItem(id) {
   const it = findItem(id);
   if (!it || it.priority < 0) return;
-  it.priority = -Math.abs(it.priority);          // e.g. 5 -> -5
+  it.priority = -Math.abs(it.priority);
 }
 
 function enableItem(id) {
   const it = findItem(id);
   if (!it || it.priority > 0) return;
-  const p = Math.abs(it.priority);               // back to original value
+  const p = Math.abs(it.priority);
   const enabled = enabledItems();
-  if (enabled.some((e) => e.priority === p)) {   // slot taken -> shift others down
+  if (enabled.some((e) => e.priority === p)) {
     enabled.forEach((e) => { if (e.priority >= p) e.priority += 1; });
   }
   it.priority = p;
 }
 
-/** Move an enabled item to position n (1-based). Disabled items just get -n. */
 function setPriority(id, n) {
   const it = findItem(id);
   if (!it) return;
@@ -134,37 +138,74 @@ function setPriority(id, n) {
 /* =========================================================
    3. Excel parsing + "Initiate data"
    ========================================================= */
-const normHeader = (h) => str(h).toLowerCase().replace(/[\s_\-.]/g, '');
+const normHeader = (h) => clean(h).toLowerCase().replace(/[\s_\-.:#()]/g, '');
+const colLetter = (i) => { let s = ''; i += 1; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
 
-/** Turns sheet rows into records. Needs a header row containing "label". */
+function mapHeader(row) {
+  const norm = (row || []).map(normHeader);
+  const map = {};
+  const used = new Set();
+  // pass 1: exact alias
+  COLUMNS.forEach((c) => {
+    const idx = norm.findIndex((h, i) => !used.has(i) && HEADER_ALIASES[c].includes(h));
+    if (idx >= 0) { map[c] = idx; used.add(idx); }
+  });
+  // pass 2: starts with column name, e.g. "Location (Building)"
+  COLUMNS.forEach((c) => {
+    if (map[c] !== undefined) return;
+    const idx = norm.findIndex((h, i) => !used.has(i) && h && h.startsWith(c));
+    if (idx >= 0) { map[c] = idx; used.add(idx); }
+  });
+  // pass 3: contains the name, e.g. "Item Label"
+  COLUMNS.forEach((c) => {
+    if (map[c] !== undefined) return;
+    const idx = norm.findIndex((h, i) => !used.has(i) && h && HEADER_ALIASES[c].some((a) => a.length >= 4 && h.includes(a)));
+    if (idx >= 0) { map[c] = idx; used.add(idx); }
+  });
+  return map;
+}
+
 function rowsToRecords(rows) {
-  let headerIdx = -1, colMap = null;
-  for (let r = 0; r < Math.min(rows.length, 10); r++) {
-    const norm = (rows[r] || []).map(normHeader);
-    if (norm.includes('label')) {
-      headerIdx = r;
-      colMap = {};
-      COLUMNS.forEach((c) => { colMap[c] = norm.indexOf(c); });
-      break;
+  let headerIdx = -1, colMap = null, headerNames = [];
+  for (let r = 0; r < Math.min(rows.length, 15); r++) {
+    const m = mapHeader(rows[r]);
+    const found = Object.keys(m).length;
+    if (m.label !== undefined || found >= 3) {
+      if (m.label === undefined) {
+        const usedIdx = new Set(Object.values(m));
+        const first = (rows[r] || []).findIndex((v, i) => !usedIdx.has(i) && clean(v));
+        if (first < 0) continue;
+        m.label = first;
+      }
+      headerIdx = r; colMap = m; headerNames = rows[r] || []; break;
     }
   }
+  let positional = false;
   if (headerIdx < 0) {
-    throw new Error('No header row found. The first row must contain the column names: label, location, block, layer1, layer2.');
+    positional = true;
+    colMap = {}; COLUMNS.forEach((c, i) => { colMap[c] = i; });
+    const firstNonEmpty = rows.findIndex((r) => r && r.some((v) => clean(v)));
+    headerIdx = firstNonEmpty - 1;
   }
-  const missing = COLUMNS.filter((c) => colMap[c] < 0);
+  const missing = COLUMNS.filter((c) => colMap[c] === undefined);
   const records = [];
   let skipped = 0;
   for (let r = headerIdx + 1; r < rows.length; r++) {
     const row = rows[r] || [];
-    const get = (c) => (colMap[c] >= 0 ? str(row[colMap[c]]).trim() : '');
-    const rec = { label: get('label'), location: get('location'), block: get('block'), layer1: get('layer1'), layer2: get('layer2') };
-    if (!rec.label) { if (row.some((v) => str(v).trim())) skipped++; continue; }
+    const get = (c) => (colMap[c] !== undefined ? clean(row[colMap[c]]) : '');
+    const rec = {};
+    COLUMNS.forEach((c) => { rec[c] = get(c); });
+    if (!rec.label) { if (row.some((v) => clean(v))) skipped++; continue; }
     records.push(rec);
   }
-  return { records, missing, skipped };
+  const blankCols = ATTRS.filter((c) => colMap[c] !== undefined && records.length && records.every((r) => !r[c]));
+  const mapping = COLUMNS.map((c) => ({
+    field: c,
+    source: colMap[c] === undefined ? null : `${colLetter(colMap[c])}${positional ? '' : ` “${clean(headerNames[colMap[c]])}”`}`
+  }));
+  return { records, missing, skipped, positional, blankCols, mapping };
 }
 
-/** Back up the current dataset and replace it with newItems – all in ONE transaction. */
 async function replaceDataset(newItems, reason) {
   await saveChain;
   const current = cloneItems(state.items);
@@ -188,6 +229,14 @@ async function replaceDataset(newItems, reason) {
   return current.length;
 }
 
+function previewTable(records, mapping) {
+  const head = mapping.map((m) => `<th>${esc(ATTR_LABEL[m.field])}<small>${m.source ? 'from ' + esc(m.source) : 'not found'}</small></th>`).join('');
+  const body = records.slice(0, 5).map((r) =>
+    '<tr>' + COLUMNS.map((c) => (r[c] ? `<td>${esc(r[c])}</td>` : '<td class="blank">blank</td>')).join('') + '</tr>').join('');
+  return `<div class="map-table-wrap"><table class="map-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>
+          ${records.length > 5 ? `<p class="muted small">…and ${records.length - 5} more rows.</p>` : ''}`;
+}
+
 async function initiateFromFile(file) {
   let parsed;
   try {
@@ -198,23 +247,27 @@ async function initiateFromFile(file) {
     await ask('Cannot read this file', `<p>${esc(e.message || e)}</p>`, 'OK', 'Close');
     return;
   }
-  const { records, missing, skipped } = parsed;
+  const { records, missing, skipped, positional, blankCols, mapping } = parsed;
   if (!records.length) { toast('No rows with a label were found.'); return; }
 
-  const preview = records.slice(0, 8).map((r) => `<li>${esc(r.label)}</li>`).join('') + (records.length > 8 ? '<li>…</li>' : '');
   const warnings = [];
-  if (missing.length) warnings.push(`Column(s) not found: <b>${missing.map(esc).join(', ')}</b> – they will be left blank.`);
+  if (positional) warnings.push('No header row was found, so columns A–F were read as label, location, block, layer1, layer2, note.');
+  const missingNonNote = missing.filter((c) => c !== 'note');
+  if (missingNonNote.length) warnings.push(`Column(s) not found: <b>${missingNonNote.map((c) => esc(ATTR_LABEL[c])).join(', ')}</b> – they will be blank and can’t be used to filter.`);
+  if (blankCols.length) warnings.push(`Column(s) with no values: <b>${blankCols.map((c) => esc(ATTR_LABEL[c])).join(', ')}</b>.`);
   if (skipped) warnings.push(`${skipped} row(s) without a label will be skipped.`);
+  const withNotes = records.filter((r) => r.note).length;
+
   const ok = await ask('Initiate data?',
-    `<p>Found <b>${records.length}</b> items in “${esc(file.name)}”.</p>
+    `<p>Found <b>${records.length}</b> items in “${esc(file.name)}”${withNotes ? `, ${withNotes} with notes` : ''}. Please check the columns below are read correctly.</p>
      ${warnings.map((w) => `<p class="warn">⚠︎ ${w}</p>`).join('')}
+     ${previewTable(records, mapping)}
      <p>${state.items.length
         ? `The current <b>${state.items.length}</b> items (including their notes) will be <b>backed up</b>, then the dataset will be <b>completely replaced</b>.`
-        : 'This will become the new dataset.'}</p>
-     <ol class="preview">${preview}</ol>`, 'Replace data');
+        : 'This will become the new dataset.'}</p>`, 'Replace data');
   if (!ok) return;
 
-  const newItems = records.map((r, i) => ({ id: newId(), ...r, note: '', priority: i + 1 }));
+  const newItems = records.map((r, i) => ({ id: newId(), ...r, priority: i + 1 }));
   try {
     const backedUp = await replaceDataset(newItems, `Before initiating from "${file.name}"`);
     requestPersistence();
@@ -245,7 +298,6 @@ function stamp(d = new Date()) {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
-/** Save JSON to the device. Uses the iOS Share sheet ("Save to Files") when available. */
 async function downloadJSON(obj, filename) {
   const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
   const file = new File([blob], filename, { type: 'application/json' });
@@ -325,7 +377,7 @@ function updateThemeUI() {
   btn.textContent = eff === 'dark' ? '☀︎' : '☾';
   btn.setAttribute('aria-label', eff === 'dark' ? 'Switch to day mode' : 'Switch to night mode');
   btn.title = eff === 'dark' ? 'Day mode' : 'Night mode';
-  document.querySelector('meta[name="theme-color"]').setAttribute('content', eff === 'dark' ? '#1c2128' : '#ffffff');
+  document.querySelector('meta[name="theme-color"]').setAttribute('content', THEME_BAR[eff]);
   const choice = themeChoice();
   document.querySelectorAll('[data-theme-choice]').forEach((b) => b.setAttribute('aria-checked', b.dataset.themeChoice === choice));
 }
@@ -356,7 +408,6 @@ function showSaveError(err) {
   el.className = 'save-status error'; el.textContent = 'Save failed: ' + (err && err.message ? err.message : err);
 }
 
-/** Promise-based confirm dialog. Resolves true/false. */
 function ask(title, html, okText = 'OK', cancelText = 'Cancel') {
   return new Promise((resolve) => {
     const dlg = $('#askDialog');
@@ -371,7 +422,15 @@ function ask(title, html, okText = 'OK', cancelText = 'Cancel') {
   });
 }
 
-/* ---------- Note editor (used by both modes) ---------- */
+function makeEditButton(item) {
+  const b = document.createElement('button');
+  b.className = 'edit-btn';
+  b.type = 'button';
+  b.textContent = 'Edit';
+  b.setAttribute('aria-label', `Edit note for ${item.label}`);
+  return b;
+}
+
 function editNote(id) {
   const it = findItem(id);
   if (!it) return;
@@ -418,14 +477,14 @@ function render() {
 /* ---------- Slide mode ---------- */
 function currentIndex(list) {
   let idx = list.findIndex((i) => i.id === state.currentId);
-  if (idx === -1) {                               // current item gone (e.g. disabled) -> same position = next item
+  if (idx === -1) {
     idx = Math.min(state.lastIndex, list.length - 1);
     if (idx >= 0) { state.currentId = list[idx].id; setMeta('currentId', state.currentId); }
   }
   return idx;
 }
 
-let suppressClickUntil = 0;                       // ignore taps right after a swipe
+let suppressClickUntil = 0;
 function fillSlide(el, item) {
   el.innerHTML = '';
   const card = document.createElement('div');
@@ -435,18 +494,15 @@ function fillSlide(el, item) {
     badge.className = 'slide-badge'; badge.textContent = 'Priority ' + item.priority;
     const txt = document.createElement('div');
     txt.className = 'slide-text'; txt.textContent = item.label;
-    const note = document.createElement('button');
-    note.className = 'slide-note' + (item.note ? '' : ' add');
+    card.append(badge, txt);
     if (item.note) {
-      note.textContent = item.note;
-      const pen = document.createElement('span'); pen.className = 'pen'; pen.textContent = '✎';
-      note.appendChild(pen);
-      note.setAttribute('aria-label', 'Edit note');
-    } else {
-      note.textContent = '＋ Add note';
+      const note = document.createElement('div');
+      note.className = 'slide-note'; note.textContent = item.note;
+      card.appendChild(note);
     }
-    note.addEventListener('click', () => { if (Date.now() > suppressClickUntil) editNote(item.id); });
-    card.append(badge, txt, note);
+    const edit = makeEditButton(item);
+    edit.addEventListener('click', () => { if (Date.now() > suppressClickUntil) editNote(item.id); });
+    card.appendChild(edit);
   }
   el.appendChild(card);
 }
@@ -477,7 +533,7 @@ function setTrack(dx, animate) {
 }
 
 let animating = false;
-function go(dir) {                                // dir = +1 next, -1 previous
+function go(dir) {
   if (animating) return;
   const list = enabledItems();
   const idx = currentIndex(list);
@@ -507,7 +563,7 @@ async function disableCurrent() {
   card.classList.add('leaving');
   await new Promise((r) => setTimeout(r, 180));
   disableItem(item.id);
-  state.lastIndex = idx;                          // keep the position → next item slides in
+  state.lastIndex = idx;
   state.currentId = null;
   persist();
   renderSlides();
@@ -533,7 +589,7 @@ function setupSwipe() {
     e.preventDefault();
     const list = enabledItems(); const idx = currentIndex(list);
     const blocked = (dx > 0 && idx <= 0) || (dx < 0 && idx >= list.length - 1);
-    s.dx = blocked ? dx / 3 : dx;                 // rubber band at the ends
+    s.dx = blocked ? dx / 3 : dx;
     setTrack(s.dx, false);
   });
   const end = (e) => {
@@ -557,25 +613,26 @@ function setupSwipe() {
 }
 
 /* ---------- Filtering (list mode) ---------- */
-const activeFilterKeys = (f = state.filters) => ATTRS.filter((k) => Object.prototype.hasOwnProperty.call(f, k));
+const hasKey = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const activeFilterKeys = (f = state.filters) => ATTRS.filter((k) => hasKey(f, k));
 function matches(item, filters = state.filters, except = null) {
-  return activeFilterKeys(filters).every((k) => k === except || item[k] === filters[k]);
+  return activeFilterKeys(filters).every((k) => k === except || clean(item[k]) === filters[k]);
 }
 const isFiltered = () => activeFilterKeys().length > 0;
 const naturalSort = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 
-/** Distinct values (with counts) for a column, among items matching the OTHER chosen filters. */
 function distinctValues(field, filters) {
   const counts = new Map();
   state.items.forEach((it) => {
     if (!matches(it, filters, field)) return;
-    counts.set(it[field], (counts.get(it[field]) || 0) + 1);
+    const v = clean(it[field]);
+    counts.set(v, (counts.get(v) || 0) + 1);
   });
-  if (Object.prototype.hasOwnProperty.call(filters, field) && !counts.has(filters[field])) counts.set(filters[field], 0);
+  if (hasKey(filters, field) && !counts.has(filters[field])) counts.set(filters[field], 0);
   return [...counts.entries()].sort((a, b) => (a[0] === '' ? 1 : b[0] === '' ? -1 : naturalSort(a[0], b[0])));
 }
+const columnIsEmpty = (field) => state.items.every((it) => !clean(it[field]));
 
-const ALL = '\u0000all';
 let draftFilters = {};
 function openFilter() {
   draftFilters = { ...state.filters };
@@ -585,24 +642,43 @@ function openFilter() {
 function renderFilterFields() {
   const box = $('#filterFields');
   box.innerHTML = '';
+  const emptyCols = ATTRS.filter(columnIsEmpty);
+  const note = $('#filterNoData');
+  if (emptyCols.length === ATTRS.length) {
+    note.hidden = false;
+    note.innerHTML = 'Your current items have <b>no location, block or layer values</b> (for example, data carried over from the older text version, or an Excel file whose column names weren’t recognised). Use <b>⋯ → Initiate data</b> with your Excel file to load these columns.';
+  } else note.hidden = true;
+
   ATTRS.forEach((field) => {
     const lab = document.createElement('label');
     lab.textContent = ATTR_LABEL[field];
     const sel = document.createElement('select');
     sel.dataset.field = field;
-    const optAll = new Option('All', ALL);
-    sel.appendChild(optAll);
-    distinctValues(field, draftFilters).forEach(([val, n]) => {
-      sel.appendChild(new Option(`${val === '' ? '(blank)' : val}  (${n})`, val));
+    const values = distinctValues(field, draftFilters);
+    sel.appendChild(new Option('All', 'all'));
+    values.forEach(([val, n], i) => {
+      const o = new Option(`${val === '' ? '(blank)' : val} (${n})`, 'v' + i);
+      o.dataset.raw = val;
+      sel.appendChild(o);
     });
-    const has = Object.prototype.hasOwnProperty.call(draftFilters, field);
-    sel.value = has ? draftFilters[field] : ALL;
-    sel.classList.toggle('active', has);
+    if (hasKey(draftFilters, field)) {
+      const i = values.findIndex(([v]) => v === draftFilters[field]);
+      sel.value = i >= 0 ? 'v' + i : 'all';
+    } else sel.value = 'all';
+    sel.classList.toggle('active', hasKey(draftFilters, field));
     sel.addEventListener('change', () => {
-      if (sel.value === ALL) delete draftFilters[field]; else draftFilters[field] = sel.value;
-      renderFilterFields();                       // refresh other dropdowns (cascading)
+      const opt = sel.options[sel.selectedIndex];
+      if (!opt || opt.value === 'all') delete draftFilters[field];
+      else draftFilters[field] = opt.dataset.raw;
+      renderFilterFields();
     });
     lab.appendChild(sel);
+    if (columnIsEmpty(field) && emptyCols.length !== ATTRS.length) {
+      const h = document.createElement('span');
+      h.className = 'field-hint';
+      h.textContent = 'No values in this column in your data.';
+      lab.appendChild(h);
+    }
     box.appendChild(lab);
   });
   const n = state.items.filter((i) => matches(i, draftFilters)).length;
@@ -669,15 +745,11 @@ function makeRow(item, enabled) {
   if (item.note) {
     const note = document.createElement('span');
     note.className = 'row-note'; note.textContent = item.note;
-    note.addEventListener('click', () => editNote(item.id));
     main.appendChild(note);
   }
 
-  const noteBtn = document.createElement('button');
-  noteBtn.className = 'note-btn' + (item.note ? ' has-note' : '');
-  noteBtn.textContent = '✎';
-  noteBtn.setAttribute('aria-label', item.note ? 'Edit note' : 'Add note');
-  noteBtn.addEventListener('click', () => editNote(item.id));
+  const edit = makeEditButton(item);
+  edit.addEventListener('click', () => editNote(item.id));
 
   const sw = document.createElement('label');
   sw.className = 'switch'; sw.title = enabled ? 'Disable' : 'Enable';
@@ -690,7 +762,7 @@ function makeRow(item, enabled) {
   });
   sw.append(cb, document.createElement('span'));
 
-  li.append(handle, prio, main, noteBtn, sw);
+  li.append(handle, prio, main, edit, sw);
   if (enabled) handle.addEventListener('pointerdown', (e) => startDrag(e, li));
   return li;
 }
@@ -710,7 +782,6 @@ function renderList() {
   $('#disabledCount').textContent = dis.length;
 }
 
-/* Touch-friendly drag & drop (no library needed) */
 function startDrag(e, row) {
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   e.preventDefault();
@@ -757,7 +828,7 @@ function startDrag(e, row) {
     row.removeAttribute('style');
     const ids = [...list.children].map((r) => r.dataset.id).filter(Boolean);
     if (ids.join() !== before) {
-      reorderSubset(ids);                         // works with or without a filter
+      reorderSubset(ids);
       persist();
     }
     renderList();
@@ -776,8 +847,10 @@ async function renderPanel() {
     try { const est = await navigator.storage.estimate(); usage = (est.usage / 1024).toFixed(0) + ' KB used'; } catch { /* ignore */ }
   }
   const withNotes = state.items.filter((i) => i.note).length;
+  const filled = ATTRS.filter((c) => !columnIsEmpty(c)).map((c) => ATTR_LABEL[c]);
   const rows = [
     ['Items', `${enabledItems().length} active · ${disabledItems().length} disabled · ${withNotes} with notes`],
+    ['Filter columns with data', filled.length ? filled.join(', ') : 'None – re-initiate from Excel'],
     ['Installed app', isStandalone() ? 'Yes' : 'No (running in browser)'],
     ['Persistent storage', persisted ? 'Granted ✓' : 'Not granted'],
     ['Offline ready', navigator.serviceWorker && navigator.serviceWorker.controller ? 'Yes ✓' : 'Not yet (reopen app once online)'],
@@ -841,7 +914,7 @@ function setupServiceWorker() {
 
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (reloaded || !updateRequested) return;     // only reload when the user tapped "Reload"
+    if (reloaded || !updateRequested) return;
     reloaded = true; location.reload();
   });
 }
@@ -851,7 +924,7 @@ function setupServiceWorker() {
    ========================================================= */
 async function init() {
   updateThemeUI();
-  darkQuery.addEventListener && darkQuery.addEventListener('change', updateThemeUI);
+  if (darkQuery.addEventListener) darkQuery.addEventListener('change', updateThemeUI);
 
   try {
     db = await openDB();
@@ -861,8 +934,10 @@ async function init() {
     state.mode = (await getMeta('mode')) || 'slides';
     state.currentId = (await getMeta('currentId')) || null;
     state.lastIndex = (await getMeta('lastIndex')) || 0;
-    state.filters = (await getMeta('filters')) || {};
-    if (needsUpgrade && state.items.length) persist();      // save converted v1 data
+    const f = (await getMeta('filters')) || {};
+    state.filters = {};
+    ATTRS.forEach((k) => { if (hasKey(f, k) && typeof f[k] === 'string') state.filters[k] = f[k]; });
+    if (needsUpgrade && state.items.length) persist();
   } catch (e) {
     console.error(e);
     toast('Local storage is unavailable: ' + e.message);
