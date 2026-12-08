@@ -79,11 +79,15 @@
       </div>
       <p id="filterSummary" class="hint" hidden></p>
 
+      <div id="activeSection">
       <h2 class="section-title">Active <span id="activeCount" class="pill">0</span></h2>
       <p class="hint">Drag ≡ to reorder · tap the number to change priority · tap <b>Edit</b> for the note</p>
       <ul id="activeList" class="item-list"></ul>
+      </div>
+      <div id="disabledSection">
       <h2 class="section-title">Disabled <span id="disabledCount" class="pill">0</span></h2>
       <ul id="disabledList" class="item-list disabled-list"></ul>
+      </div>
     </section>
   </main>
 
@@ -125,7 +129,7 @@
       <button class="icon-btn" data-close aria-label="Close">✕</button>
     </div>
     <div class="panel-body">
-      <p class="muted small">Pick a value for one column or several. Only items matching <b>all</b> chosen values are shown.</p>
+      <p class="muted small">Choose <b>Status</b> to show only active or only disabled items, and/or pick a value for one or more columns. Only items matching <b>all</b> chosen values are shown.</p>
       <p id="filterNoData" class="warn-box" hidden></p>
       <div id="filterFields" class="filter-fields"></div>
       <p id="filterPreview" class="filter-preview"></p>
