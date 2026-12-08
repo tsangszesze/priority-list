@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Priority Deck</title>
+
+  <!-- PWA / iOS Home Screen settings -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#1f4e79">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Priority Deck">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 class="title">Priority Deck</h1>
+    <div class="segmented" role="tablist" aria-label="View mode">
+      <button id="modeSlides" role="tab" aria-selected="true">Slides</button>
+      <button id="modeList" role="tab" aria-selected="false">List</button>
+    </div>
+    <button id="menuBtn" class="icon-btn" aria-label="Data and settings">⋯</button>
+  </header>
+
+  <!-- Banners (install hint / update available / offline) -->
+  <div id="installBanner" class="banner" hidden>
+    <span>To install: tap <b>Share</b> → <b>Add to Home Screen</b>. Data in Safari and in the installed app are kept separately, so load your data <b>inside the installed app</b>.</span>
+    <button id="installDismiss" class="link-btn">Dismiss</button>
+  </div>
+  <div id="updateBanner" class="banner banner-accent" hidden>
+    <span>A new version is available.</span>
+    <button id="updateBtn" class="link-btn">Reload</button>
+  </div>
+
+  <main>
+    <!-- Empty state -->
+    <section id="emptyView" class="empty" hidden>
+      <p class="empty-title">No items yet</p>
+      <p>Load a <b>.txt</b> file with items separated by new lines and/or commas.<br>The first item becomes priority 1.</p>
+      <button class="primary" data-action="initiate">Initiate data…</button>
+    </section>
+
+    <!-- Slide mode -->
+    <section id="slidesView" class="slides-view" hidden>
+      <div id="slideViewport" class="slide-viewport">
+        <div id="slideTrack" class="slide-track">
+          <div class="slide" data-pos="prev"></div>
+          <div class="slide" data-pos="curr"></div>
+          <div class="slide" data-pos="next"></div>
+        </div>
+      </div>
+      <div class="slide-controls">
+        <button id="prevBtn" class="nav-btn" aria-label="Previous">‹</button>
+        <div class="slide-middle">
+          <div id="slideCounter" class="counter">0 / 0</div>
+          <button id="disableCurrentBtn" class="danger-outline">Disable</button>
+        </div>
+        <button id="nextBtn" class="nav-btn" aria-label="Next">›</button>
+      </div>
+      <p id="slidesAllDisabled" class="muted center" hidden>All items are disabled. Switch to <b>List</b> to enable some.</p>
+    </section>
+
+    <!-- List mode -->
+    <section id="listView" class="list-view" hidden>
+      <h2 class="section-title">Active <span id="activeCount" class="pill">0</span></h2>
+      <p class="hint">Drag ≡ to reorder · tap the number to change priority</p>
+      <ul id="activeList" class="item-list"></ul>
+      <h2 class="section-title">Disabled <span id="disabledCount" class="pill">0</span></h2>
+      <ul id="disabledList" class="item-list disabled-list"></ul>
+    </section>
+  </main>
+
+  <div id="saveStatus" class="save-status" aria-live="polite"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- Data & settings panel -->
+  <dialog id="dataPanel" class="panel">
+    <div class="panel-head">
+      <h2>Data &amp; storage</h2>
+      <button class="icon-btn" data-close aria-label="Close">✕</button>
+    </div>
+    <div class="panel-body">
+      <dl id="statusList" class="status-list"></dl>
+
+      <h3>Dataset</h3>
+      <button class="primary block" data-action="initiate">Initiate data from .txt…</button>
+      <p class="muted small">The current data is backed up first, then replaced completely by the file.</p>
+      <button class="block" id="exportCurrentBtn">Export current data (.json)</button>
+      <button class="block" id="importBackupBtn">Restore from a backup file (.json)…</button>
+
+      <h3>Backups saved in the app</h3>
+      <ul id="backupList" class="backup-list"></ul>
+
+      <p class="muted small center" id="versionInfo"></p>
+    </div>
+  </dialog>
+
+  <!-- Generic confirm dialog -->
+  <dialog id="askDialog" class="ask">
+    <form method="dialog">
+      <h2 id="askTitle"></h2>
+      <div id="askBody"></div>
+      <div class="ask-actions">
+        <button value="cancel" id="askCancel">Cancel</button>
+        <button value="ok" id="askOk" class="primary">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <input type="file" id="txtInput" accept=".txt,text/plain" hidden>
+  <input type="file" id="jsonInput" accept=".json,application/json" hidden>
+
+  <script src="app.js"></script>
+</body>
+</html>
