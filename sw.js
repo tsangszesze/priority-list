@@ -1,13 +1,14 @@
 /* Service worker: caches the app files so the app opens with no network.
    IMPORTANT: change VERSION every time you edit any app file, otherwise
    installed devices will keep using the old cached copy. */
-const VERSION = 'v1.0.0';
+const VERSION = 'v2.0.0';
 const CACHE = 'priority-deck-' + VERSION;
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
+  './xlsx-reader.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',

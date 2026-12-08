@@ -1,16 +1,21 @@
-/* Priority Deck – offline PWA
+/* Priority Deck – offline PWA  (v2)
  * Data model (IndexedDB "priority-deck"):
- *   items   : { id, text, priority }   priority > 0 = enabled, priority < 0 = disabled (-original)
+ *   items   : { id, label, location, block, layer1, layer2, note, priority }
+ *             priority > 0 = enabled, priority < 0 = disabled (-original)
  *   backups : { id(auto), createdAt, reason, items[] }
- *   meta    : key/value  (mode, currentId, lastIndex)
+ *   meta    : key/value  (mode, currentId, lastIndex, filters)
+ * Day/Night choice is kept in localStorage('theme') so it applies before first paint.
  */
 'use strict';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '2.0.0';
 const DB_NAME = 'priority-deck';
-const DB_VERSION = 1;
+const DB_VERSION = 1;                 // stores unchanged; old v1 items are converted on load
+const ATTRS = ['location', 'block', 'layer1', 'layer2'];          // filterable columns
+const COLUMNS = ['label', ...ATTRS];                               // Excel columns
+const ATTR_LABEL = { label: 'Label', location: 'Location', block: 'Block', layer1: 'Layer 1', layer2: 'Layer 2' };
 
-const state = { items: [], mode: 'slides', currentId: null, lastIndex: 0, backups: [] };
+const state = { items: [], mode: 'slides', currentId: null, lastIndex: 0, backups: [], filters: {} };
 let db = null;
 
 /* =========================================================
@@ -47,7 +52,20 @@ const getAll = (store) => reqP(db.transaction(store).objectStore(store).getAll()
 const getMeta = (key) => reqP(db.transaction('meta').objectStore('meta').get(key));
 const setMeta = (key, value) => tx(['meta'], 'readwrite', (t) => t.objectStore('meta').put(value, key)).catch(console.error);
 
-const cloneItems = (arr) => arr.map((i) => ({ id: i.id, text: i.text, priority: i.priority }));
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const str = (v) => (v === undefined || v === null ? '' : String(v));
+
+/** Accepts current and older (v1: {text}) item shapes and returns a clean record. */
+function normalizeItem(i) {
+  return {
+    id: str(i.id) || newId(),
+    label: str(i.label !== undefined ? i.label : i.text),
+    location: str(i.location), block: str(i.block), layer1: str(i.layer1), layer2: str(i.layer2),
+    note: str(i.note),
+    priority: Number(i.priority)
+  };
+}
+const cloneItems = (arr) => arr.map(normalizeItem);
 
 /* Saves are queued so they are written in order, each as one atomic transaction. */
 let saveChain = Promise.resolve();
@@ -71,8 +89,18 @@ const enabledItems = () => state.items.filter((i) => i.priority > 0).sort((a, b)
 const disabledItems = () => state.items.filter((i) => i.priority < 0).sort((a, b) => Math.abs(a.priority) - Math.abs(b.priority));
 const findItem = (id) => state.items.find((i) => i.id === id);
 
-/** Renumber enabled items 1..n in the given order (used after drag-drop / priority edit). */
+/** Renumber enabled items 1..n in the given order. */
 function renumber(ordered) { ordered.forEach((it, idx) => { it.priority = idx + 1; }); }
+
+/** Reorder only the visible (filtered) items; hidden items keep their positions. */
+function reorderSubset(newVisibleIds) {
+  const full = enabledItems();
+  const visible = new Set(newVisibleIds);
+  const slots = [];
+  full.forEach((it, idx) => { if (visible.has(it.id)) slots.push(idx); });
+  newVisibleIds.forEach((id, k) => { full[slots[k]] = findItem(id); });
+  renumber(full);
+}
 
 function disableItem(id) {
   const it = findItem(id);
@@ -85,7 +113,7 @@ function enableItem(id) {
   if (!it || it.priority > 0) return;
   const p = Math.abs(it.priority);               // back to original value
   const enabled = enabledItems();
-  if (enabled.some((e) => e.priority === p)) {   // slot taken -> shift others down to make room
+  if (enabled.some((e) => e.priority === p)) {   // slot taken -> shift others down
     enabled.forEach((e) => { if (e.priority >= p) e.priority += 1; });
   }
   it.priority = p;
@@ -104,20 +132,41 @@ function setPriority(id, n) {
 }
 
 /* =========================================================
-   3. Text file parsing + "Initiate data"
+   3. Excel parsing + "Initiate data"
    ========================================================= */
-function parseTxt(text) {
-  return text.replace(/^\uFEFF/, '')            // strip BOM
-    .split(/[\r\n,]+/)                           // new lines and/or commas
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
+const normHeader = (h) => str(h).toLowerCase().replace(/[\s_\-.]/g, '');
 
-const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+/** Turns sheet rows into records. Needs a header row containing "label". */
+function rowsToRecords(rows) {
+  let headerIdx = -1, colMap = null;
+  for (let r = 0; r < Math.min(rows.length, 10); r++) {
+    const norm = (rows[r] || []).map(normHeader);
+    if (norm.includes('label')) {
+      headerIdx = r;
+      colMap = {};
+      COLUMNS.forEach((c) => { colMap[c] = norm.indexOf(c); });
+      break;
+    }
+  }
+  if (headerIdx < 0) {
+    throw new Error('No header row found. The first row must contain the column names: label, location, block, layer1, layer2.');
+  }
+  const missing = COLUMNS.filter((c) => colMap[c] < 0);
+  const records = [];
+  let skipped = 0;
+  for (let r = headerIdx + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const get = (c) => (colMap[c] >= 0 ? str(row[colMap[c]]).trim() : '');
+    const rec = { label: get('label'), location: get('location'), block: get('block'), layer1: get('layer1'), layer2: get('layer2') };
+    if (!rec.label) { if (row.some((v) => str(v).trim())) skipped++; continue; }
+    records.push(rec);
+  }
+  return { records, missing, skipped };
+}
 
 /** Back up the current dataset and replace it with newItems – all in ONE transaction. */
 async function replaceDataset(newItems, reason) {
-  await saveChain;                                // make sure pending saves are done
+  await saveChain;
   const current = cloneItems(state.items);
   const first = newItems.slice().sort((a, b) => a.priority - b.priority).find((i) => i.priority > 0);
   await tx(['items', 'backups', 'meta'], 'readwrite', (t) => {
@@ -129,30 +178,43 @@ async function replaceDataset(newItems, reason) {
     newItems.forEach((i) => s.put(i));
     t.objectStore('meta').put(first ? first.id : null, 'currentId');
     t.objectStore('meta').put(0, 'lastIndex');
+    t.objectStore('meta').put({}, 'filters');
   });
   state.items = newItems;
   state.currentId = first ? first.id : null;
   state.lastIndex = 0;
+  state.filters = {};
   await loadBackups();
   return current.length;
 }
 
 async function initiateFromFile(file) {
-  let text;
-  try { text = await file.text(); } catch (e) { toast('Could not read the file.'); return; }
-  const texts = parseTxt(text);
-  if (!texts.length) { toast('No items found in that file.'); return; }
+  let parsed;
+  try {
+    const rows = await XlsxReader.read(await file.arrayBuffer());
+    parsed = rowsToRecords(rows);
+  } catch (e) {
+    console.error(e);
+    await ask('Cannot read this file', `<p>${esc(e.message || e)}</p>`, 'OK', 'Close');
+    return;
+  }
+  const { records, missing, skipped } = parsed;
+  if (!records.length) { toast('No rows with a label were found.'); return; }
 
-  const preview = texts.slice(0, 8).map((t) => `<li>${esc(t)}</li>`).join('') + (texts.length > 8 ? '<li>…</li>' : '');
+  const preview = records.slice(0, 8).map((r) => `<li>${esc(r.label)}</li>`).join('') + (records.length > 8 ? '<li>…</li>' : '');
+  const warnings = [];
+  if (missing.length) warnings.push(`Column(s) not found: <b>${missing.map(esc).join(', ')}</b> – they will be left blank.`);
+  if (skipped) warnings.push(`${skipped} row(s) without a label will be skipped.`);
   const ok = await ask('Initiate data?',
-    `<p>Found <b>${texts.length}</b> items in “${esc(file.name)}”.</p>
+    `<p>Found <b>${records.length}</b> items in “${esc(file.name)}”.</p>
+     ${warnings.map((w) => `<p class="warn">⚠︎ ${w}</p>`).join('')}
      <p>${state.items.length
-        ? `The current <b>${state.items.length}</b> items will be <b>backed up</b>, then the dataset will be <b>completely replaced</b>.`
+        ? `The current <b>${state.items.length}</b> items (including their notes) will be <b>backed up</b>, then the dataset will be <b>completely replaced</b>.`
         : 'This will become the new dataset.'}</p>
      <ol class="preview">${preview}</ol>`, 'Replace data');
   if (!ok) return;
 
-  const newItems = texts.map((t, i) => ({ id: newId(), text: t, priority: i + 1 }));
+  const newItems = records.map((r, i) => ({ id: newId(), ...r, note: '', priority: i + 1 }));
   try {
     const backedUp = await replaceDataset(newItems, `Before initiating from "${file.name}"`);
     requestPersistence();
@@ -189,7 +251,7 @@ async function downloadJSON(obj, filename) {
   const file = new File([blob], filename, { type: 'application/json' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try { await navigator.share({ files: [file], title: filename }); return; }
-    catch (e) { if (e.name === 'AbortError') return; /* fall through to download */ }
+    catch (e) { if (e.name === 'AbortError') return; }
   }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -198,7 +260,7 @@ async function downloadJSON(obj, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-const exportPayload = (items, extra = {}) => ({ app: 'priority-deck', format: 1, exportedAt: new Date().toISOString(), ...extra, items: cloneItems(items) });
+const exportPayload = (items, extra = {}) => ({ app: 'priority-deck', format: 2, exportedAt: new Date().toISOString(), ...extra, items: cloneItems(items) });
 function exportCurrent() { downloadJSON(exportPayload(state.items), `priority-deck-data-${stamp()}.json`); }
 function exportBackup(b) {
   downloadJSON(exportPayload(b.items, { backupCreatedAt: b.createdAt, reason: b.reason }),
@@ -207,10 +269,10 @@ function exportBackup(b) {
 
 function validateItems(arr) {
   if (!Array.isArray(arr)) throw new Error('File has no "items" list.');
-  return arr.map((i) => {
-    const pr = Number(i.priority);
-    if (typeof i.text !== 'string' || !Number.isInteger(pr) || pr === 0) throw new Error('Invalid item in file.');
-    return { id: String(i.id || newId()), text: i.text, priority: pr };
+  return arr.map((raw) => {
+    const i = normalizeItem(raw);
+    if (!i.label || !Number.isInteger(i.priority) || i.priority === 0) throw new Error('Invalid item in file.');
+    return i;
   });
 }
 
@@ -245,10 +307,35 @@ const isStandalone = () => window.navigator.standalone === true || window.matchM
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 /* =========================================================
-   6. UI helpers
+   6. Day / Night theme
+   ========================================================= */
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+function themeChoice() { try { return localStorage.getItem('theme') || 'auto'; } catch { return 'auto'; } }
+const effectiveTheme = () => { const c = themeChoice(); return c === 'auto' ? (darkQuery.matches ? 'dark' : 'light') : c; };
+
+function applyTheme(choice) {
+  try { if (choice === 'auto') localStorage.removeItem('theme'); else localStorage.setItem('theme', choice); } catch { /* ignore */ }
+  if (choice === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', choice);
+  updateThemeUI();
+}
+function updateThemeUI() {
+  const eff = effectiveTheme();
+  const btn = $('#themeBtn');
+  btn.textContent = eff === 'dark' ? '☀︎' : '☾';
+  btn.setAttribute('aria-label', eff === 'dark' ? 'Switch to day mode' : 'Switch to night mode');
+  btn.title = eff === 'dark' ? 'Day mode' : 'Night mode';
+  document.querySelector('meta[name="theme-color"]').setAttribute('content', eff === 'dark' ? '#1c2128' : '#ffffff');
+  const choice = themeChoice();
+  document.querySelectorAll('[data-theme-choice]').forEach((b) => b.setAttribute('aria-checked', b.dataset.themeChoice === choice));
+}
+
+/* =========================================================
+   7. UI helpers
    ========================================================= */
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const short = (s, n = 40) => (s.length > n ? s.slice(0, n) + '…' : s);
 
 let toastTimer;
 function toast(msg) {
@@ -284,8 +371,32 @@ function ask(title, html, okText = 'OK', cancelText = 'Cancel') {
   });
 }
 
+/* ---------- Note editor (used by both modes) ---------- */
+function editNote(id) {
+  const it = findItem(id);
+  if (!it) return;
+  const dlg = $('#noteDialog');
+  $('#noteFor').textContent = it.label;
+  $('#noteInput').value = it.note;
+  $('#noteClear').hidden = !it.note;
+  dlg.returnValue = '';
+  const done = () => {
+    dlg.removeEventListener('close', done);
+    let next = null;
+    if (dlg.returnValue === 'save') next = $('#noteInput').value.trim();
+    if (dlg.returnValue === 'clear') next = '';
+    if (next === null || next === it.note) return;
+    it.note = next;
+    persist();
+    if (state.mode === 'slides') renderSlides(); else renderList();
+  };
+  dlg.addEventListener('close', done);
+  dlg.showModal();
+  setTimeout(() => $('#noteInput').focus(), 50);
+}
+
 /* =========================================================
-   7. Rendering
+   8. Rendering
    ========================================================= */
 function setMode(mode) {
   state.mode = mode;
@@ -314,6 +425,7 @@ function currentIndex(list) {
   return idx;
 }
 
+let suppressClickUntil = 0;                       // ignore taps right after a swipe
 function fillSlide(el, item) {
   el.innerHTML = '';
   const card = document.createElement('div');
@@ -322,8 +434,19 @@ function fillSlide(el, item) {
     const badge = document.createElement('div');
     badge.className = 'slide-badge'; badge.textContent = 'Priority ' + item.priority;
     const txt = document.createElement('div');
-    txt.className = 'slide-text'; txt.textContent = item.text;
-    card.append(badge, txt);
+    txt.className = 'slide-text'; txt.textContent = item.label;
+    const note = document.createElement('button');
+    note.className = 'slide-note' + (item.note ? '' : ' add');
+    if (item.note) {
+      note.textContent = item.note;
+      const pen = document.createElement('span'); pen.className = 'pen'; pen.textContent = '✎';
+      note.appendChild(pen);
+      note.setAttribute('aria-label', 'Edit note');
+    } else {
+      note.textContent = '＋ Add note';
+    }
+    note.addEventListener('click', () => { if (Date.now() > suppressClickUntil) editNote(item.id); });
+    card.append(badge, txt, note);
   }
   el.appendChild(card);
 }
@@ -372,7 +495,7 @@ function go(dir) {                                // dir = +1 next, -1 previous
     renderSlides();
   };
   $('#slideTrack').addEventListener('transitionend', finish, { once: true });
-  setTimeout(finish, 400);                        // fallback if transitionend doesn't fire
+  setTimeout(finish, 400);
 }
 
 async function disableCurrent() {
@@ -389,7 +512,7 @@ async function disableCurrent() {
   persist();
   renderSlides();
   setMeta('lastIndex', state.lastIndex);
-  toast(`Disabled “${item.text.length > 40 ? item.text.slice(0, 40) + '…' : item.text}”`);
+  toast(`Disabled “${short(item.label)}”`);
 }
 
 function setupSwipe() {
@@ -417,6 +540,7 @@ function setupSwipe() {
     if (!s || e.pointerId !== s.id) return;
     const { dx, axis, t } = s; s = null;
     if (axis !== 'x') return;
+    suppressClickUntil = Date.now() + 350;
     const w = vp.clientWidth;
     const fast = Math.abs(dx) / Math.max(Date.now() - t, 1) > 0.5;
     if (Math.abs(dx) > w * 0.2 || (fast && Math.abs(dx) > 30)) go(dx < 0 ? 1 : -1);
@@ -430,6 +554,89 @@ function setupSwipe() {
     if (e.key === 'ArrowRight') go(1);
     if (e.key === 'ArrowLeft') go(-1);
   });
+}
+
+/* ---------- Filtering (list mode) ---------- */
+const activeFilterKeys = (f = state.filters) => ATTRS.filter((k) => Object.prototype.hasOwnProperty.call(f, k));
+function matches(item, filters = state.filters, except = null) {
+  return activeFilterKeys(filters).every((k) => k === except || item[k] === filters[k]);
+}
+const isFiltered = () => activeFilterKeys().length > 0;
+const naturalSort = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+
+/** Distinct values (with counts) for a column, among items matching the OTHER chosen filters. */
+function distinctValues(field, filters) {
+  const counts = new Map();
+  state.items.forEach((it) => {
+    if (!matches(it, filters, field)) return;
+    counts.set(it[field], (counts.get(it[field]) || 0) + 1);
+  });
+  if (Object.prototype.hasOwnProperty.call(filters, field) && !counts.has(filters[field])) counts.set(filters[field], 0);
+  return [...counts.entries()].sort((a, b) => (a[0] === '' ? 1 : b[0] === '' ? -1 : naturalSort(a[0], b[0])));
+}
+
+const ALL = '\u0000all';
+let draftFilters = {};
+function openFilter() {
+  draftFilters = { ...state.filters };
+  renderFilterFields();
+  $('#filterDialog').showModal();
+}
+function renderFilterFields() {
+  const box = $('#filterFields');
+  box.innerHTML = '';
+  ATTRS.forEach((field) => {
+    const lab = document.createElement('label');
+    lab.textContent = ATTR_LABEL[field];
+    const sel = document.createElement('select');
+    sel.dataset.field = field;
+    const optAll = new Option('All', ALL);
+    sel.appendChild(optAll);
+    distinctValues(field, draftFilters).forEach(([val, n]) => {
+      sel.appendChild(new Option(`${val === '' ? '(blank)' : val}  (${n})`, val));
+    });
+    const has = Object.prototype.hasOwnProperty.call(draftFilters, field);
+    sel.value = has ? draftFilters[field] : ALL;
+    sel.classList.toggle('active', has);
+    sel.addEventListener('change', () => {
+      if (sel.value === ALL) delete draftFilters[field]; else draftFilters[field] = sel.value;
+      renderFilterFields();                       // refresh other dropdowns (cascading)
+    });
+    lab.appendChild(sel);
+    box.appendChild(lab);
+  });
+  const n = state.items.filter((i) => matches(i, draftFilters)).length;
+  $('#filterPreview').textContent = `${n} of ${state.items.length} items match`;
+}
+function applyFilters(f) {
+  state.filters = { ...f };
+  setMeta('filters', state.filters);
+  renderList();
+}
+
+function renderFilterBar() {
+  const keys = activeFilterKeys();
+  $('#filterCount').hidden = !keys.length;
+  $('#filterCount').textContent = keys.length;
+  const chips = $('#filterChips');
+  chips.innerHTML = '';
+  keys.forEach((k) => {
+    const c = document.createElement('button');
+    c.className = 'chip';
+    c.innerHTML = `${esc(ATTR_LABEL[k])}: <b>${esc(state.filters[k] === '' ? '(blank)' : state.filters[k])}</b> ✕`;
+    c.setAttribute('aria-label', `Remove filter ${ATTR_LABEL[k]}`);
+    c.onclick = () => { const f = { ...state.filters }; delete f[k]; applyFilters(f); };
+    chips.appendChild(c);
+  });
+  if (keys.length > 1) {
+    const clr = document.createElement('button');
+    clr.className = 'link-btn'; clr.textContent = 'Clear all';
+    clr.onclick = () => applyFilters({});
+    chips.appendChild(clr);
+  }
+  const shown = state.items.filter((i) => matches(i)).length;
+  $('#filterSummary').hidden = !keys.length;
+  $('#filterSummary').textContent = `Showing ${shown} of ${state.items.length} items. Dragging reorders the shown items among themselves.`;
 }
 
 /* ---------- List mode ---------- */
@@ -454,8 +661,23 @@ function makeRow(item, enabled) {
     if (enabled && finalP !== n) toast(`Moved to the last position (${finalP}).`);
   });
 
-  const text = document.createElement('div');
-  text.className = 'row-text'; text.textContent = item.text;
+  const main = document.createElement('div');
+  main.className = 'row-main';
+  const text = document.createElement('span');
+  text.className = 'row-text'; text.textContent = item.label;
+  main.appendChild(text);
+  if (item.note) {
+    const note = document.createElement('span');
+    note.className = 'row-note'; note.textContent = item.note;
+    note.addEventListener('click', () => editNote(item.id));
+    main.appendChild(note);
+  }
+
+  const noteBtn = document.createElement('button');
+  noteBtn.className = 'note-btn' + (item.note ? ' has-note' : '');
+  noteBtn.textContent = '✎';
+  noteBtn.setAttribute('aria-label', item.note ? 'Edit note' : 'Add note');
+  noteBtn.addEventListener('click', () => editNote(item.id));
 
   const sw = document.createElement('label');
   sw.className = 'switch'; sw.title = enabled ? 'Disable' : 'Enable';
@@ -464,23 +686,26 @@ function makeRow(item, enabled) {
   cb.addEventListener('change', () => {
     if (cb.checked) enableItem(item.id); else disableItem(item.id);
     persist();
-    setTimeout(renderList, 180);                  // let the switch animate first
+    setTimeout(renderList, 180);
   });
   sw.append(cb, document.createElement('span'));
 
-  li.append(handle, prio, text, sw);
+  li.append(handle, prio, main, noteBtn, sw);
   if (enabled) handle.addEventListener('pointerdown', (e) => startDrag(e, li));
   return li;
 }
 
 function renderList() {
-  const act = enabledItems(), dis = disabledItems();
+  renderFilterBar();
+  const act = enabledItems().filter((i) => matches(i));
+  const dis = disabledItems().filter((i) => matches(i));
   const al = $('#activeList'), dl = $('#disabledList');
   al.innerHTML = ''; dl.innerHTML = '';
   act.forEach((i) => al.appendChild(makeRow(i, true)));
   dis.forEach((i) => dl.appendChild(makeRow(i, false)));
-  if (!act.length) al.innerHTML = '<li class="empty-row">No active items.</li>';
-  if (!dis.length) dl.innerHTML = '<li class="empty-row">Nothing disabled.</li>';
+  const f = isFiltered();
+  if (!act.length) al.innerHTML = `<li class="empty-row">${f ? 'No active items match the filter.' : 'No active items.'}</li>`;
+  if (!dis.length) dl.innerHTML = `<li class="empty-row">${f ? 'No disabled items match the filter.' : 'Nothing disabled.'}</li>`;
   $('#activeCount').textContent = act.length;
   $('#disabledCount').textContent = dis.length;
 }
@@ -530,9 +755,9 @@ function startDrag(e, row) {
     ph.replaceWith(row);
     row.classList.remove('dragging');
     row.removeAttribute('style');
-    const ids = [...list.children].map((r) => r.dataset.id);
+    const ids = [...list.children].map((r) => r.dataset.id).filter(Boolean);
     if (ids.join() !== before) {
-      renumber(ids.map(findItem));
+      reorderSubset(ids);                         // works with or without a filter
       persist();
     }
     renderList();
@@ -544,13 +769,15 @@ function startDrag(e, row) {
 
 /* ---------- Data panel ---------- */
 async function renderPanel() {
+  updateThemeUI();
   const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted().catch(() => false) : false;
   let usage = '–';
   if (navigator.storage && navigator.storage.estimate) {
     try { const est = await navigator.storage.estimate(); usage = (est.usage / 1024).toFixed(0) + ' KB used'; } catch { /* ignore */ }
   }
+  const withNotes = state.items.filter((i) => i.note).length;
   const rows = [
-    ['Items', `${enabledItems().length} active · ${disabledItems().length} disabled`],
+    ['Items', `${enabledItems().length} active · ${disabledItems().length} disabled · ${withNotes} with notes`],
     ['Installed app', isStandalone() ? 'Yes' : 'No (running in browser)'],
     ['Persistent storage', persisted ? 'Granted ✓' : 'Not granted'],
     ['Offline ready', navigator.serviceWorker && navigator.serviceWorker.controller ? 'Yes ✓' : 'Not yet (reopen app once online)'],
@@ -592,7 +819,7 @@ async function renderPanel() {
 }
 
 /* =========================================================
-   8. Service worker (offline + updates)
+   9. Service worker (offline + updates)
    ========================================================= */
 let updateRequested = false;
 function setupServiceWorker() {
@@ -614,21 +841,28 @@ function setupServiceWorker() {
 
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (reloaded || !updateRequested) return;   // only reload when the user tapped "Reload"
+    if (reloaded || !updateRequested) return;     // only reload when the user tapped "Reload"
     reloaded = true; location.reload();
   });
 }
 
 /* =========================================================
-   9. Wire up
+   10. Wire up
    ========================================================= */
 async function init() {
+  updateThemeUI();
+  darkQuery.addEventListener && darkQuery.addEventListener('change', updateThemeUI);
+
   try {
     db = await openDB();
-    state.items = await getAll('items');
+    const raw = await getAll('items');
+    state.items = raw.map(normalizeItem);
+    const needsUpgrade = raw.some((r) => r.label === undefined || r.note === undefined);
     state.mode = (await getMeta('mode')) || 'slides';
     state.currentId = (await getMeta('currentId')) || null;
     state.lastIndex = (await getMeta('lastIndex')) || 0;
+    state.filters = (await getMeta('filters')) || {};
+    if (needsUpgrade && state.items.length) persist();      // save converted v1 data
   } catch (e) {
     console.error(e);
     toast('Local storage is unavailable: ' + e.message);
@@ -641,15 +875,24 @@ async function init() {
   $('#disableCurrentBtn').onclick = disableCurrent;
   setupSwipe();
 
-  document.querySelectorAll('[data-action="initiate"]').forEach((b) => { b.onclick = () => { $('#txtInput').value = ''; $('#txtInput').click(); }; });
-  $('#txtInput').onchange = (e) => { const f = e.target.files[0]; if (f) { $('#dataPanel').close(); initiateFromFile(f); } };
+  $('#themeBtn').onclick = () => applyTheme(effectiveTheme() === 'dark' ? 'light' : 'dark');
+  document.querySelectorAll('[data-theme-choice]').forEach((b) => { b.onclick = () => applyTheme(b.dataset.themeChoice); });
+
+  $('#filterBtn').onclick = openFilter;
+  $('#filterApply').onclick = () => { applyFilters(draftFilters); $('#filterDialog').close(); };
+  $('#filterClear').onclick = () => { draftFilters = {}; renderFilterFields(); };
+
+  document.querySelectorAll('[data-action="initiate"]').forEach((b) => { b.onclick = () => { $('#xlsxInput').value = ''; $('#xlsxInput').click(); }; });
+  $('#xlsxInput').onchange = (e) => { const f = e.target.files[0]; if (f) { $('#dataPanel').close(); initiateFromFile(f); } };
   $('#jsonInput').onchange = (e) => { const f = e.target.files[0]; if (f) { $('#dataPanel').close(); importBackupFile(f); } };
   $('#importBackupBtn').onclick = () => { $('#jsonInput').value = ''; $('#jsonInput').click(); };
   $('#exportCurrentBtn').onclick = exportCurrent;
 
   $('#menuBtn').onclick = () => { $('#dataPanel').showModal(); renderPanel(); };
   document.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => b.closest('dialog').close(); });
-  $('#dataPanel').addEventListener('click', (e) => { if (e.target === $('#dataPanel')) $('#dataPanel').close(); });
+  ['#dataPanel', '#filterDialog'].forEach((sel) => {
+    $(sel).addEventListener('click', (e) => { if (e.target === $(sel)) $(sel).close(); });
+  });
 
   if (isIOS() && !isStandalone() && !localStorage.getItem('installHintDismissed')) $('#installBanner').hidden = false;
   $('#installDismiss').onclick = () => { $('#installBanner').hidden = true; localStorage.setItem('installHintDismissed', '1'); };

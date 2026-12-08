@@ -5,12 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Priority Deck</title>
 
+  <!-- Apply the saved Day/Night choice before the page draws (no flash) -->
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('theme');
+        if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
+    })();
+  </script>
+
   <!-- PWA / iOS Home Screen settings -->
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="theme-color" content="#1f4e79">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Priority Deck">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
@@ -24,10 +34,10 @@
       <button id="modeSlides" role="tab" aria-selected="true">Slides</button>
       <button id="modeList" role="tab" aria-selected="false">List</button>
     </div>
+    <button id="themeBtn" class="icon-btn" aria-label="Switch day / night mode" title="Day / Night">☀︎</button>
     <button id="menuBtn" class="icon-btn" aria-label="Data and settings">⋯</button>
   </header>
 
-  <!-- Banners (install hint / update available / offline) -->
   <div id="installBanner" class="banner" hidden>
     <span>To install: tap <b>Share</b> → <b>Add to Home Screen</b>. Data in Safari and in the installed app are kept separately, so load your data <b>inside the installed app</b>.</span>
     <button id="installDismiss" class="link-btn">Dismiss</button>
@@ -41,7 +51,7 @@
     <!-- Empty state -->
     <section id="emptyView" class="empty" hidden>
       <p class="empty-title">No items yet</p>
-      <p>Load a <b>.txt</b> file with items separated by new lines and/or commas.<br>The first item becomes priority 1.</p>
+      <p>Load an <b>Excel (.xlsx)</b> file with the columns<br><b>label, location, block, layer1, layer2</b>.<br>The first data row becomes priority 1.</p>
       <button class="primary" data-action="initiate">Initiate data…</button>
     </section>
 
@@ -67,8 +77,16 @@
 
     <!-- List mode -->
     <section id="listView" class="list-view" hidden>
+      <div class="filter-bar">
+        <button id="filterBtn" class="filter-btn">
+          <span aria-hidden="true">⚲</span> Filter <span id="filterCount" class="pill pill-accent" hidden>0</span>
+        </button>
+        <div id="filterChips" class="chips"></div>
+      </div>
+      <p id="filterSummary" class="hint" hidden></p>
+
       <h2 class="section-title">Active <span id="activeCount" class="pill">0</span></h2>
-      <p class="hint">Drag ≡ to reorder · tap the number to change priority</p>
+      <p class="hint">Drag ≡ to reorder · tap the number to change priority · tap ✎ for a note</p>
       <ul id="activeList" class="item-list"></ul>
       <h2 class="section-title">Disabled <span id="disabledCount" class="pill">0</span></h2>
       <ul id="disabledList" class="item-list disabled-list"></ul>
@@ -81,15 +99,23 @@
   <!-- Data & settings panel -->
   <dialog id="dataPanel" class="panel">
     <div class="panel-head">
-      <h2>Data &amp; storage</h2>
+      <h2>Data &amp; settings</h2>
       <button class="icon-btn" data-close aria-label="Close">✕</button>
     </div>
     <div class="panel-body">
+      <h3>Appearance</h3>
+      <div class="segmented segmented-full" id="themeSeg" role="radiogroup" aria-label="Appearance">
+        <button data-theme-choice="light" role="radio">☀︎ Day</button>
+        <button data-theme-choice="dark" role="radio">☾ Night</button>
+        <button data-theme-choice="auto" role="radio">Auto</button>
+      </div>
+
+      <h3>Status</h3>
       <dl id="statusList" class="status-list"></dl>
 
       <h3>Dataset</h3>
-      <button class="primary block" data-action="initiate">Initiate data from .txt…</button>
-      <p class="muted small">The current data is backed up first, then replaced completely by the file.</p>
+      <button class="primary block" data-action="initiate">Initiate data from Excel (.xlsx)…</button>
+      <p class="muted small">Columns: <b>label, location, block, layer1, layer2</b> (header row required). The current data is backed up first, then replaced completely. Notes start empty.</p>
       <button class="block" id="exportCurrentBtn">Export current data (.json)</button>
       <button class="block" id="importBackupBtn">Restore from a backup file (.json)…</button>
 
@@ -98,6 +124,38 @@
 
       <p class="muted small center" id="versionInfo"></p>
     </div>
+  </dialog>
+
+  <!-- Filter pop-up -->
+  <dialog id="filterDialog" class="panel">
+    <div class="panel-head">
+      <h2>Filter items</h2>
+      <button class="icon-btn" data-close aria-label="Close">✕</button>
+    </div>
+    <div class="panel-body">
+      <p class="muted small">Pick a value for one column or several. Only items matching <b>all</b> chosen values are shown.</p>
+      <div id="filterFields" class="filter-fields"></div>
+      <p id="filterPreview" class="filter-preview"></p>
+      <div class="ask-actions">
+        <button id="filterClear">Clear all</button>
+        <button id="filterApply" class="primary">Apply</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Note editor -->
+  <dialog id="noteDialog" class="ask">
+    <form method="dialog">
+      <h2>Note</h2>
+      <p id="noteFor" class="muted small"></p>
+      <textarea id="noteInput" rows="4" placeholder="Add a note for this item…"></textarea>
+      <div class="ask-actions">
+        <button value="clear" id="noteClear" class="danger-text">Clear</button>
+        <span class="spacer"></span>
+        <button value="cancel">Cancel</button>
+        <button value="save" class="primary">Save</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Generic confirm dialog -->
@@ -112,9 +170,10 @@
     </form>
   </dialog>
 
-  <input type="file" id="txtInput" accept=".txt,text/plain" hidden>
+  <input type="file" id="xlsxInput" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
   <input type="file" id="jsonInput" accept=".json,application/json" hidden>
 
+  <script src="xlsx-reader.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

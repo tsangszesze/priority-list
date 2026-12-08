@@ -1,61 +1,58 @@
-# Priority Deck – offline PWA for iPhone / iPad
+# Priority Deck v2 – offline PWA for iPhone / iPad
+
+## What's new in v2
+- **Day / Night mode**: use the ☀︎ / ☾ button in the top bar, or choose **⋯ → Appearance → Day / Night / Auto** (Auto follows the device).
+- **Excel input**: **Initiate data** now reads an `.xlsx` file with the columns `label, location, block, layer1, layer2`.
+- **Label only**: only the label is shown in Slides and List.
+- **Filter (List mode)**: tap **Filter** to open a pop-up with one dropdown per column (Location, Block, Layer 1, Layer 2). Each dropdown lists that column's distinct values and their counts. Use one filter or several together. Remove a filter with the ✕ on its chip.
+- **Notes**: every item has a `note` that starts empty. In List mode it appears next to the label; in Slides it appears under the label in lighter text. Edit it with ✎ in either mode. Notes are saved on the device immediately.
+- **Updating from v1**: data from v1 (plain-text items) is converted automatically the first time v2 opens. The old text becomes the label.
 
 ## Files
 | File | Purpose |
 |---|---|
 | `index.html` | App page |
-| `styles.css` | Look and feel (light and dark mode) |
-| `app.js` | All logic: IndexedDB storage, slide and list modes, drag-and-drop, disable/enable, initiate, backups |
-| `sw.js` | Service worker that caches the app for offline use |
-| `manifest.webmanifest` | Install settings (name, icon, standalone mode) |
-| `icons/` | Home Screen icons |
-| `sample-items.txt` | Example input file |
+| `styles.css` | Look and feel (Day and Night themes) |
+| `app.js` | All logic: storage, modes, drag-and-drop, filter, notes, backups |
+| `xlsx-reader.js` | Built-in Excel reader (no internet needed, iOS 16.4+) |
+| `sw.js` | Offline cache. **Bump `VERSION` after every change.** |
+| `manifest.webmanifest`, `icons/` | Install settings and icons |
+| `sample-items.xlsx` | Template with example rows and a "How to use" sheet |
 
-## 1. Test on your computer (optional)
-Service workers don't run from `file://`, so don't double-click `index.html`.
+## Excel file rules
+1. The **first sheet** is read. Its header row must contain `label`. Variations such as "Layer 1", "Layer_1", or "LAYER1" are recognised.
+2. Each row after the header is one item. Row order sets the priority, so the first data row is priority 1.
+3. Rows without a label are skipped. Other columns can be blank and show as "(blank)" in the filter.
+4. Save as `.xlsx`. Old `.xls` and `.csv` files are not supported.
+5. Notes are not imported. Every Initiate starts with empty notes, but the previous data, notes included, is backed up first.
+
+## Behaviour notes
+- The filter only affects List mode. Slides always show every active item.
+- While a filter is on, dragging reorders the visible items among themselves. Hidden items keep their positions.
+- Typing a priority number always means the position in the **full** list.
+
+## Test locally
 ```
 cd priority-pwa
 python -m http.server 8000      # Windows: py -m http.server 8000
 ```
-Open http://localhost:8000 in Edge, Chrome, or Safari.
+Open http://localhost:8000. Don't open `index.html` directly from the folder.
 
-## 2. Host it over HTTPS (GitHub Pages example)
-1. Sign in at github.com and select **New repository**. Name it `priority-deck`, make it **Public**, and select **Create**.
-2. Select **Add file → Upload files**. Drag in the *contents* of this folder: `index.html` must be at the top level, and the `icons` folder must be included. Then select **Commit changes**.
-3. Go to **Settings → Pages → Build and deployment**. Set Source to **Deploy from a branch**, Branch to `main`, and folder to `/ (root)`. Select **Save**.
-4. After about 1–2 minutes, the app is live at `https://<your-username>.github.io/priority-deck/`.
+## Deploy the update (if v1 is already on GitHub Pages)
+1. In the repository, select **Add file → Upload files** and upload **all** files from this folder, including the new `xlsx-reader.js` and `sample-items.xlsx`. You can delete the old `sample-items.txt`. Select **Commit changes**.
+2. Wait 1–2 minutes. On each device, open the app **while online**, wait for **"A new version is available"**, and tap **Reload**. If the banner doesn't appear, close the app completely and open it again.
+3. Check **⋯** shows `App 2.0.0 · cache v2.0.0`.
+4. **Before** loading Excel data, export your v1 data from **⋯ → Export current data** if you want to keep it.
 
-Only the app code is public. Your item data never leaves the device.
+## First-time install
+Host the files over HTTPS (for example GitHub Pages: **Settings → Pages → Deploy from branch `main` / root**). Then on each device:
+1. Open the URL in Safari and tap **Share → Add to Home Screen**.
+2. Open the app from the icon once while online. Close it and open it again.
+3. Tap **⋯** and check that **Offline ready ✓** is shown.
+4. Load data **inside the installed app**.
 
-## 3. Install on each iPhone/iPad
-1. Open the URL in **Safari**.
-2. Tap **Share → Add to Home Screen**. Make sure **Open as Web App** is on, then tap **Add**.
-3. Open the app **from the Home Screen icon** while online. Wait about 5 seconds, then close it and open it again.
-4. Tap **⋯** and check that **Installed app = Yes** and **Offline ready = Yes ✓**.
-5. Turn on Airplane mode and open the app again to confirm it works offline.
-
-## 4. Load your data (inside the installed app)
-1. Save your `.txt` file (UTF-8) to the **Files** app, for example On My iPhone, iCloud Drive, or OneDrive.
-2. In the app, go to **⋯ → Initiate data from .txt…**, pick the file, and confirm.
-3. Format: separate items with new lines and/or commas. The first item gets priority 1. Items can't contain commas.
-
-## 5. Keep the data safe
-- Never delete the Home Screen icon. Deleting it deletes the app's data.
-- Every week, and before any big change, go to **⋯ → Export current data** and choose **Save to Files**.
-- To recover, go to **⋯ → Restore from a backup file**. Each Initiate or Restore also keeps an automatic backup inside the app.
-- Each device has its own data. There's no sync between your iPhone and iPad, but you can move data with Export → Restore.
-- Keep the same URL. Data belongs to the exact web address, so a new host or URL starts with an empty app. Use Export/Restore to move data.
-
-## 6. Updating the app later
-1. Edit the files.
-2. Change `VERSION` in `sw.js` (for example to `v1.0.1`) and `APP_VERSION` in `app.js`.
-3. Upload the changed files to the repository.
-4. Open the app online. When the **"A new version is available → Reload"** banner appears, tap it. Your data is not affected.
-5. Never rename `DB_NAME`. If you change the data structure, raise `DB_VERSION` and migrate the data in `onupgradeneeded`.
-
-## Data rules implemented
-- Enabled items have priority 1..n. A disabled item becomes `-original`, for example 5 → -5, and is listed last.
-- Re-enabling an item puts it back at its original number. If that slot is taken, the items from that position onward move down by one.
-- Drag-and-drop or typing a priority renumbers the active items 1..n.
-- Disabling the item currently shown in slide mode moves straight to the next item.
-- Every change is saved to IndexedDB immediately in one transaction, so a change is either fully saved or not saved at all. The "Saved on device ✓" message confirms the save.
+## Keeping data safe
+- Don't delete the Home Screen icon. Deleting it deletes the app's data.
+- Export regularly with **⋯ → Export current data → Save to Files**. The JSON export includes notes.
+- Restore with **⋯ → Restore from a backup file**.
+- Each device has its own data, and data belongs to the exact URL.
