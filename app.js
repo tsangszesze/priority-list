@@ -4,7 +4,7 @@
  *             priority > 0 = enabled, priority < 0 = disabled (-original)
  *   backups : { id(auto), createdAt, reason, items[] }
  *   meta    : key/value  (mode, currentId, lastIndex, filters, grid)
- *             mode = 'slides' | 'list' | 'grid';  grid = { location, block } selected in Grid mode
+ *             mode = 'slides' | 'list' | 'grid';  grid = { location, block, zoom } used by Grid mode
  *             filters = { status?: 'active'|'disabled', location?, block?, floor?, unit? }
  * Day/Night choice is kept in localStorage('theme') so it applies before first paint.
  */
@@ -28,7 +28,7 @@ const HEADER_ALIASES = {
 const THEME_BAR = { light: '#ffffff', dark: '#1c2128' };
 
 const MODES = ['slides', 'list', 'grid'];
-const state = { items: [], mode: 'slides', currentId: null, lastIndex: 0, backups: [], filters: {}, grid: { location: null, block: null } };
+const state = { items: [], mode: 'slides', currentId: null, lastIndex: 0, backups: [], filters: {}, grid: { location: null, block: null, zoom: 1 } };
 let db = null;
 
 /* =========================================================
@@ -974,26 +974,42 @@ function startDrag(e, row) {
   handle.addEventListener('pointercancel', up);
 }
 
-
 /* ---------- Grid mode ----------
    One grid per (location, block): floors down the side (y axis), units across the top (x axis).
-   Single tap = detail popup · double tap = disable / enable the record(s) in that cell. */
+   Single tap = detail popup · double tap = disable / enable the record(s) in that cell.
+   − / + zoom the grid; the middle button shows the zoom % and fits the whole grid on screen. */
 const DOUBLE_TAP_MS = 280;
 const GRID_HIGHEST_FLOOR_ON_TOP = true;          // set to false to list floors top-down in ascending order
+const ZOOM_LEVELS = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.15, 1.3, 1.5];
+const ZOOM_MIN = ZOOM_LEVELS[0], ZOOM_MAX = ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
+const NOTE_MIN_ZOOM = 0.75;                      // below this, cells are too small, so notes are hidden
 const BLANK_LABEL = '(blank)';
 const showVal = (v) => (v === '' ? BLANK_LABEL : v);
 const blankLast = (cmp) => (a, b) => (a === b ? 0 : a === '' ? 1 : b === '' ? -1 : cmp(a, b));
 const distinctOf = (items, field, cmp = naturalSort) => [...new Set(items.map((i) => clean(i[field])))].sort(blankLast(cmp));
 const cellLabel = (floor, unit) => `${floor || '?'}-${unit || '?'}`;
 const cellKey = (floor, unit) => JSON.stringify([floor, unit]);
+const clampZoom = (z) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number.isFinite(z) ? z : 1));
 // active records first (by priority), then disabled ones
 const cellOrder = (a, b) => ((a.priority > 0) !== (b.priority > 0) ? (a.priority > 0 ? -1 : 1) : Math.abs(a.priority) - Math.abs(b.priority));
+
+/** Axis labels: floor "2" -> "2/F", "G" -> "G/F" (values already ending in /F, F or "floor" are kept);
+    unit "3" -> "Unit 3" (values already starting with "Unit" are kept). */
+function floorAxisLabel(f) {
+  if (f === '') return BLANK_LABEL;
+  if (/(\/\s*F|\bfloor|\bfl\.?)$/i.test(f) || /^(F|L|FL)\s*\d+$/i.test(f) || /^\d+F$/i.test(f)) return f;
+  return `${f}/F`;
+}
+function unitAxisLabel(u) {
+  if (u === '') return BLANK_LABEL;
+  return /^unit\b/i.test(u) ? u : `Unit ${u}`;
+}
 
 /** Numeric height of common floor codes (LG, G, UG, 1, 2/F, B1 …) so floors stack like a building; null if unknown. */
 function floorRank(v) {
   const f = v.toUpperCase().replace(/\s+/g, '');
   let m;
-  if ((m = f.match(/^-?\d+(\.\d+)?$/))) return Number(f);
+  if (/^-?\d+(\.\d+)?$/.test(f)) return Number(f);
   if ((m = f.match(/^(\d+)(\/?F|FL|FLOOR)?$/)) || (m = f.match(/^(?:F|L|FL)(\d+)$/))) return Number(m[1]);
   if (/^(G|GF|G\/F|GROUND)$/.test(f)) return 0;
   if (/^UG(\/?F)?$/.test(f)) return 0.5;
@@ -1012,6 +1028,9 @@ function floorCompare(a, b) {
 let gridCells = new Map();       // cellKey -> { floor, unit, ids[] } for the grid on screen
 let gridDetailKey = null;        // cell shown in the detail popup
 let gridTap = { key: null, timer: null };
+let gridFitMode = false;         // true after "fit": re-fit when the window size changes
+
+function saveGrid() { setMeta('grid', { ...state.grid }); }
 
 /** Make sure the saved location / block still exist; fall back to the first one. */
 function resolveGridSelection() {
@@ -1023,24 +1042,72 @@ function resolveGridSelection() {
   let blk = state.grid.block;
   if (!blocks.includes(blk)) blk = blocks[0];
   if (loc !== state.grid.location || blk !== state.grid.block) {
-    state.grid = { location: loc, block: blk };
-    setMeta('grid', state.grid);
+    state.grid = { ...state.grid, location: loc, block: blk };
+    saveGrid();
   }
   return { locations, inLoc, blocks, items: inLoc.filter((i) => clean(i.block) === blk) };
 }
 
 function selectGrid(location, block) {
-  state.grid = { location, block };
-  setMeta('grid', state.grid);
+  state.grid = { ...state.grid, location, block };
+  saveGrid();
   renderGrid();
   $('#gridWrap').scrollTo(0, 0);
+  if (gridFitMode) fitGrid();
+}
+
+/* ----- Zoom ----- */
+function applyZoom(z) {
+  const t = $('#gridTable');
+  t.style.setProperty('--gz', z);
+  t.classList.toggle('no-notes', z < NOTE_MIN_ZOOM);
+  $('#zoomFit').textContent = Math.round(z * 100) + '%';
+  $('#zoomIn').disabled = z >= ZOOM_MAX - 0.001;
+  $('#zoomOut').disabled = z <= ZOOM_MIN + 0.001;
+}
+function setZoom(z, keepCentre = true) {
+  const wrap = $('#gridWrap');
+  const old = state.grid.zoom;
+  z = clampZoom(Math.round(z * 100) / 100);
+  // keep the point in the middle of the view in the middle after zooming
+  const cx = (wrap.scrollLeft + wrap.clientWidth / 2) / Math.max(wrap.scrollWidth, 1);
+  const cy = (wrap.scrollTop + wrap.clientHeight / 2) / Math.max(wrap.scrollHeight, 1);
+  state.grid.zoom = z;
+  applyZoom(z);
+  if (keepCentre && old !== z) {
+    wrap.scrollLeft = cx * wrap.scrollWidth - wrap.clientWidth / 2;
+    wrap.scrollTop = cy * wrap.scrollHeight - wrap.clientHeight / 2;
+  }
+  saveGrid();
+}
+function stepZoom(dir) {
+  gridFitMode = false;
+  const z = state.grid.zoom;
+  const next = dir > 0 ? ZOOM_LEVELS.find((l) => l > z + 0.001) : [...ZOOM_LEVELS].reverse().find((l) => l < z - 0.001);
+  if (next !== undefined) setZoom(next);
+}
+/** Zoom so the entire grid (with headers) fits inside the grid area (never above 100%). */
+function fitGrid() {
+  const wrap = $('#gridWrap'), t = $('#gridTable');
+  if (wrap.hidden || !wrap.clientWidth) return;
+  let z = 1;
+  applyZoom(z);
+  for (let k = 0; k < 8; k++) {
+    const r = Math.min((wrap.clientWidth - 2) / t.offsetWidth, (wrap.clientHeight - 2) / t.offsetHeight);
+    if (r >= 1 || z <= ZOOM_MIN) break;
+    z = Math.max(ZOOM_MIN, Math.min(z - 0.01, z * r));
+    applyZoom(z);
+  }
+  setZoom(Math.floor(z * 100) / 100, false);
+  wrap.scrollTo(0, 0);
+  gridFitMode = true;
 }
 
 function renderGrid() {
   const noAttrs = ATTRS.every(columnIsEmpty);
   $('#gridEmpty').hidden = !noAttrs;
   $('#gridWrap').hidden = noAttrs;
-  $('.grid-hint').hidden = noAttrs;
+  $('.grid-toolbar').hidden = noAttrs;
   if (noAttrs) {
     $('#gridEmpty').innerHTML = 'Your items have <b>no location, block, floor or unit values</b>, so there is no grid to show. Use <b>⋯ → Initiate data</b> with your Excel file to load these columns.';
   }
@@ -1088,14 +1155,15 @@ function renderGrid() {
   table.innerHTML = '';
   const thead = document.createElement('thead');
   const hr = document.createElement('tr');
-  hr.innerHTML = '<th class="corner" scope="col"><span>Floor</span> \\ <span>Unit</span></th>' +
-    units.map((u) => `<th scope="col" class="unit-head">${esc(showVal(u))}</th>`).join('');
+  hr.innerHTML = '<th class="corner" scope="col">Floor \\ Unit</th>' +
+    units.map((u) => `<th scope="col" class="unit-head" title="${esc(unitAxisLabel(u))}">${esc(unitAxisLabel(u))}</th>`).join('');
   thead.appendChild(hr);
   const tbody = document.createElement('tbody');
   floors.forEach((f) => {
     const tr = document.createElement('tr');
     const th = document.createElement('th');
-    th.scope = 'row'; th.className = 'floor-head'; th.textContent = showVal(f);
+    th.scope = 'row'; th.className = 'floor-head';
+    th.textContent = th.title = floorAxisLabel(f);
     tr.appendChild(th);
     units.forEach((u) => {
       const td = document.createElement('td');
@@ -1106,6 +1174,7 @@ function renderGrid() {
     tbody.appendChild(tr);
   });
   table.append(thead, tbody);
+  applyZoom(state.grid.zoom);
 }
 
 function makeMissingCell(f, u) {
@@ -1204,28 +1273,28 @@ function renderGridDetail() {
       <dl class="status-list gd-fields">
         <dt>Location</dt><dd>${val(it.location)}</dd>
         <dt>Block</dt><dd>${val(it.block)}</dd>
-        <dt>Floor</dt><dd>${val(it.floor)}</dd>
-        <dt>Unit</dt><dd>${val(it.unit)}</dd>
+        <dt>Floor</dt><dd>${it.floor ? esc(floorAxisLabel(it.floor)) : val('')}</dd>
+        <dt>Unit</dt><dd>${it.unit ? esc(unitAxisLabel(it.unit)) : val('')}</dd>
         <dt>Status</dt><dd>${on ? 'Active' : `Disabled <span class="muted">(was priority ${Math.abs(it.priority)})</span>`}</dd>
         <dt>Note</dt><dd class="gd-note">${it.note ? esc(it.note) : '<span class="muted">No note</span>'}</dd>
       </dl>`;
     const acts = document.createElement('div');
     acts.className = 'gd-actions';
-    const edit = makeEditButton(it);
-    edit.textContent = it.note ? 'Edit note' : 'Add note';
-    edit.addEventListener('click', () => editNote(it.id));
-    const tog = document.createElement('button');
-    tog.type = 'button';
-    tog.className = on ? 'danger-outline' : 'primary';
-    tog.textContent = on ? 'Disable' : 'Enable';
-    tog.addEventListener('click', () => {
+    const mk = (text, cls, aria, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'gd-btn ' + cls; b.textContent = text;
+      b.setAttribute('aria-label', aria);
+      b.addEventListener('click', fn);
+      acts.appendChild(b);
+    };
+    mk(it.note ? 'Edit note' : 'Add note', 'gd-btn-edit', `Edit note for ${it.label}`, () => editNote(it.id));
+    mk(on ? 'Disable' : 'Enable', on ? 'gd-btn-danger' : 'gd-btn-ok', `${on ? 'Disable' : 'Enable'} ${it.label}`, () => {
       if (on) disableItem(it.id); else enableItem(it.id);
       persist();
       renderGrid();
       renderGridDetail();
       toast(`${on ? 'Disabled' : 'Enabled'} “${short(it.label)}”`);
     });
-    acts.append(edit, tog);
     card.appendChild(acts);
     body.appendChild(card);
   });
@@ -1335,7 +1404,8 @@ async function init() {
     const g = (await getMeta('grid')) || {};
     state.grid = {
       location: typeof g.location === 'string' ? g.location : null,
-      block: typeof g.block === 'string' ? g.block : null
+      block: typeof g.block === 'string' ? g.block : null,
+      zoom: clampZoom(Number(g.zoom) || 1)
     };
     if (needsUpgrade && state.items.length) persist();
   } catch (e) {
@@ -1347,6 +1417,10 @@ async function init() {
   $('#modeList').onclick = () => setMode('list');
   $('#modeGrid').onclick = () => setMode('grid');
   $('#gridTable').addEventListener('click', onGridClick);
+  $('#zoomIn').onclick = () => stepZoom(1);
+  $('#zoomOut').onclick = () => stepZoom(-1);
+  $('#zoomFit').onclick = fitGrid;
+  window.addEventListener('resize', () => { if (state.mode === 'grid' && gridFitMode) fitGrid(); });
   $('#prevBtn').onclick = () => go(-1);
   $('#nextBtn').onclick = () => go(1);
   $('#disableCurrentBtn').onclick = disableCurrent;

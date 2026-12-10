@@ -94,7 +94,14 @@
     <section id="gridView" class="grid-view" hidden>
       <div id="gridLocations" class="grid-locations" role="group" aria-label="Location"></div>
       <div id="gridBlocks" class="grid-blocks" role="tablist" aria-label="Block"></div>
-      <p class="hint grid-hint">Tap a unit for details · double-tap to disable / enable</p>
+      <div class="grid-toolbar">
+        <p class="hint grid-hint">Tap a unit for details · double-tap to disable / enable</p>
+        <div class="zoom-ctrl" role="group" aria-label="Zoom">
+          <button type="button" id="zoomOut" class="zoom-btn" aria-label="Zoom out">−</button>
+          <button type="button" id="zoomFit" class="zoom-btn zoom-fit" aria-label="Fit whole grid" title="Fit whole grid">100%</button>
+          <button type="button" id="zoomIn" class="zoom-btn" aria-label="Zoom in">+</button>
+        </div>
+      </div>
       <p id="gridEmpty" class="muted center grid-empty" hidden></p>
       <div id="gridWrap" class="grid-wrap">
         <table id="gridTable" class="grid-table"></table>
