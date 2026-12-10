@@ -69,7 +69,7 @@ button { font: inherit; touch-action: manipulation; cursor: pointer; }
 .segmented { display: flex; background: var(--bg); border-radius: 10px; padding: 3px; }
 .segmented button {
   border: 0; background: transparent; color: var(--text);
-  padding: 7px 14px; border-radius: 8px; font-weight: 600; font-size: 15px;
+  padding: 7px 12px; border-radius: 8px; font-weight: 600; font-size: 15px;
 }
 .segmented button[aria-selected="true"], .segmented button[aria-checked="true"] {
   background: var(--accent); color: var(--on-accent); box-shadow: 0 1px 3px rgba(0,0,0,.15);
@@ -272,3 +272,73 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .muted { color: var(--muted); }
 .small { font-size: 13px; }
 .center { text-align: center; }
+
+/* ---------- Grid ---------- */
+.grid-view { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 10px 14px calc(var(--safe-bottom) + 14px); }
+.grid-locations { display: flex; gap: 8px; overflow-x: auto; flex: 0 0 auto; padding: 2px 0 4px; scrollbar-width: none; }
+.grid-locations::-webkit-scrollbar, .grid-blocks::-webkit-scrollbar { display: none; }
+.loc-btn {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  border: 1px solid var(--line); background: var(--card); color: var(--text);
+  border-radius: 999px; padding: 8px 16px; font-weight: 600;
+}
+.loc-btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+.loc-count { font-size: 12px; font-weight: 700; opacity: .7; }
+.grid-blocks { display: flex; gap: 2px; overflow-x: auto; flex: 0 0 auto; margin-top: 10px; border-bottom: 1px solid var(--line); scrollbar-width: none; }
+.block-tab {
+  flex: 0 0 auto; white-space: nowrap; border: 0; background: transparent; color: var(--muted);
+  padding: 9px 14px; font-weight: 600; border-bottom: 3px solid transparent; margin-bottom: -1px;
+}
+.block-tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent-ink); }
+.grid-hint { margin: 8px 2px; }
+.grid-empty { margin: 30px 10px; line-height: 1.5; }
+.grid-wrap {
+  flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch;
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+}
+.grid-table { border-collapse: collapse; }
+.grid-table td { padding: 3px; }
+.grid-table th { position: sticky; background: var(--card); color: var(--muted); font-size: 13px; font-weight: 700; z-index: 1; }
+.grid-table thead th { top: 0; padding: 8px 3px 4px; max-width: 102px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grid-table tbody th { left: 0; padding: 0 8px 0 10px; text-align: right; white-space: nowrap; max-width: 90px; overflow: hidden; text-overflow: ellipsis; }
+.grid-table th.corner { left: 0; z-index: 2; font-size: 11px; font-weight: 600; text-align: right; padding-left: 10px; }
+.gcell {
+  position: relative; width: 96px; height: 66px; padding: 6px 6px 5px; border-radius: 10px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  overflow: hidden; text-align: center; font: inherit;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation;
+}
+.gcell.is-active { background: var(--accent-soft); border: 1px solid var(--row-border); color: var(--text); box-shadow: 0 2px 6px var(--shadow); }
+.gcell.is-disabled { background: var(--card); border: 1px dashed var(--danger); color: var(--muted); }
+.gcell.is-disabled .gcell-label { text-decoration: line-through; color: var(--danger); }
+.gcell.missing { background: var(--line); border: 1px solid transparent; color: var(--muted); opacity: .55; font-weight: 700; cursor: default; }
+.gcell:focus-visible { outline: 3px solid var(--accent-ink); outline-offset: 1px; }
+.gcell-label { max-width: 100%; font-size: 15px; font-weight: 800; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 0 auto; }
+/* Long notes: wrap, cap at 2 lines, end with … (full note in the popup) */
+.gcell-note {
+  max-width: 100%; font-size: 11px; line-height: 1.25; color: var(--muted); font-weight: 400;
+  display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; overflow-wrap: anywhere; word-break: break-word;
+}
+.gcell-multi { position: absolute; top: 3px; right: 4px; font-size: 10px; font-weight: 800; line-height: 1.5; padding: 0 5px; border-radius: 999px; background: var(--accent); color: var(--on-accent); }
+.gcell.flash { animation: gcell-flash .35s ease-out; }
+@keyframes gcell-flash { from { transform: scale(.88); } to { transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .gcell.flash { animation: none; } }
+
+/* Grid detail popup */
+#gridDetailDialog { overflow: auto; }
+.grid-detail-head h2 { overflow-wrap: anywhere; }
+.grid-detail-body { padding: 4px 18px 18px; }
+.gd-card { border: 1px solid var(--row-border); background: var(--accent-soft); border-radius: 14px; padding: 12px 14px; margin-top: 10px; }
+.gd-card.is-disabled { border-color: var(--line); background: var(--bg); }
+.gd-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.gd-label { font-size: 17px; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; }
+.gd-card.is-disabled .gd-label { text-decoration: line-through; }
+.gd-top .pill { flex: 0 0 auto; font-weight: 700; }
+.pill-off { background: var(--line); color: var(--danger); }
+.gd-fields { margin: 10px 0 4px; }
+.gd-fields dd { overflow-wrap: anywhere; }
+.gd-note { white-space: pre-wrap; font-weight: 400 !important; max-height: 40vh; overflow-y: auto; }
+.gd-actions { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 10px; }
+.gd-actions .danger-outline, .gd-actions .primary { padding: 7px 18px; }
+

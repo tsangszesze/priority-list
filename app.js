@@ -1,15 +1,16 @@
-/* Priority List – offline PWA  (v2.3)
+/* Priority List – offline PWA  (v2.5)
  * Data model (IndexedDB "priority-list"):
  *   items   : { id, label, location, block, floor, unit, note, priority }
  *             priority > 0 = enabled, priority < 0 = disabled (-original)
  *   backups : { id(auto), createdAt, reason, items[] }
- *   meta    : key/value  (mode, currentId, lastIndex, filters)
+ *   meta    : key/value  (mode, currentId, lastIndex, filters, grid)
+ *             mode = 'slides' | 'list' | 'grid';  grid = { location, block } selected in Grid mode
  *             filters = { status?: 'active'|'disabled', location?, block?, floor?, unit? }
  * Day/Night choice is kept in localStorage('theme') so it applies before first paint.
  */
 'use strict';
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.5.0';
 const DB_NAME = 'priority-list';
 const DB_VERSION = 1;
 const ATTRS = ['location', 'block', 'floor', 'unit'];
@@ -26,7 +27,8 @@ const HEADER_ALIASES = {
 };
 const THEME_BAR = { light: '#ffffff', dark: '#1c2128' };
 
-const state = { items: [], mode: 'slides', currentId: null, lastIndex: 0, backups: [], filters: {} };
+const MODES = ['slides', 'list', 'grid'];
+const state = { items: [], mode: 'slides', currentId: null, lastIndex: 0, backups: [], filters: {}, grid: { location: null, block: null } };
 let db = null;
 
 /* =========================================================
@@ -524,7 +526,7 @@ function editNote(id) {
     if (next === null || next === it.note) return;
     it.note = next;
     persist();
-    if (state.mode === 'slides') renderSlides(); else renderList();
+    rerender();
   };
   dlg.addEventListener('close', done);
   dlg.showModal();
@@ -538,7 +540,7 @@ function setMode(mode) {
   const from = state.mode;
   state.mode = mode;
   setMeta('mode', mode);
-  if (mode === 'slides' && from === 'list') goToFirstSlide();   // always start at priority 1
+  if (mode === 'slides' && from !== 'slides') goToFirstSlide();   // always start at priority 1
   render();
 }
 
@@ -556,10 +558,19 @@ function render() {
   $('#emptyView').hidden = has;
   $('#slidesView').hidden = !has || state.mode !== 'slides';
   $('#listView').hidden = !has || state.mode !== 'list';
+  $('#gridView').hidden = !has || state.mode !== 'grid';
   $('#modeSlides').setAttribute('aria-selected', state.mode === 'slides');
   $('#modeList').setAttribute('aria-selected', state.mode === 'list');
+  $('#modeGrid').setAttribute('aria-selected', state.mode === 'grid');
   if (!has) return;
-  if (state.mode === 'slides') renderSlides(); else renderList();
+  rerender();
+}
+
+/** Redraw only the view of the current mode (and the grid detail popup if open). */
+function rerender() {
+  if (state.mode === 'slides') renderSlides();
+  else if (state.mode === 'grid') { renderGrid(); if ($('#gridDetailDialog').open) renderGridDetail(); }
+  else renderList();
 }
 
 /* ---------- Slide mode ---------- */
@@ -963,6 +974,263 @@ function startDrag(e, row) {
   handle.addEventListener('pointercancel', up);
 }
 
+
+/* ---------- Grid mode ----------
+   One grid per (location, block): floors down the side (y axis), units across the top (x axis).
+   Single tap = detail popup · double tap = disable / enable the record(s) in that cell. */
+const DOUBLE_TAP_MS = 280;
+const GRID_HIGHEST_FLOOR_ON_TOP = true;          // set to false to list floors top-down in ascending order
+const BLANK_LABEL = '(blank)';
+const showVal = (v) => (v === '' ? BLANK_LABEL : v);
+const blankLast = (cmp) => (a, b) => (a === b ? 0 : a === '' ? 1 : b === '' ? -1 : cmp(a, b));
+const distinctOf = (items, field, cmp = naturalSort) => [...new Set(items.map((i) => clean(i[field])))].sort(blankLast(cmp));
+const cellLabel = (floor, unit) => `${floor || '?'}-${unit || '?'}`;
+const cellKey = (floor, unit) => JSON.stringify([floor, unit]);
+// active records first (by priority), then disabled ones
+const cellOrder = (a, b) => ((a.priority > 0) !== (b.priority > 0) ? (a.priority > 0 ? -1 : 1) : Math.abs(a.priority) - Math.abs(b.priority));
+
+/** Numeric height of common floor codes (LG, G, UG, 1, 2/F, B1 …) so floors stack like a building; null if unknown. */
+function floorRank(v) {
+  const f = v.toUpperCase().replace(/\s+/g, '');
+  let m;
+  if ((m = f.match(/^-?\d+(\.\d+)?$/))) return Number(f);
+  if ((m = f.match(/^(\d+)(\/?F|FL|FLOOR)?$/)) || (m = f.match(/^(?:F|L|FL)(\d+)$/))) return Number(m[1]);
+  if (/^(G|GF|G\/F|GROUND)$/.test(f)) return 0;
+  if (/^UG(\/?F)?$/.test(f)) return 0.5;
+  if ((m = f.match(/^LG(\d*)(\/?F)?$/))) return -Number(m[1] || 1);
+  if ((m = f.match(/^B(\d+)(\/?F)?$/))) return -Number(m[1]) - 0.5;
+  return null;
+}
+function floorCompare(a, b) {
+  const ra = floorRank(a), rb = floorRank(b);
+  if (ra !== null && rb !== null && ra !== rb) return ra - rb;
+  if (ra !== null && rb === null) return -1;
+  if (ra === null && rb !== null) return 1;
+  return naturalSort(a, b);
+}
+
+let gridCells = new Map();       // cellKey -> { floor, unit, ids[] } for the grid on screen
+let gridDetailKey = null;        // cell shown in the detail popup
+let gridTap = { key: null, timer: null };
+
+/** Make sure the saved location / block still exist; fall back to the first one. */
+function resolveGridSelection() {
+  const locations = distinctOf(state.items, 'location');
+  let loc = state.grid.location;
+  if (!locations.includes(loc)) loc = locations[0];
+  const inLoc = state.items.filter((i) => clean(i.location) === loc);
+  const blocks = distinctOf(inLoc, 'block');
+  let blk = state.grid.block;
+  if (!blocks.includes(blk)) blk = blocks[0];
+  if (loc !== state.grid.location || blk !== state.grid.block) {
+    state.grid = { location: loc, block: blk };
+    setMeta('grid', state.grid);
+  }
+  return { locations, inLoc, blocks, items: inLoc.filter((i) => clean(i.block) === blk) };
+}
+
+function selectGrid(location, block) {
+  state.grid = { location, block };
+  setMeta('grid', state.grid);
+  renderGrid();
+  $('#gridWrap').scrollTo(0, 0);
+}
+
+function renderGrid() {
+  const noAttrs = ATTRS.every(columnIsEmpty);
+  $('#gridEmpty').hidden = !noAttrs;
+  $('#gridWrap').hidden = noAttrs;
+  $('.grid-hint').hidden = noAttrs;
+  if (noAttrs) {
+    $('#gridEmpty').innerHTML = 'Your items have <b>no location, block, floor or unit values</b>, so there is no grid to show. Use <b>⋯ → Initiate data</b> with your Excel file to load these columns.';
+  }
+  const { locations, inLoc, blocks, items } = resolveGridSelection();
+
+  // Location buttons
+  const locBox = $('#gridLocations');
+  locBox.innerHTML = '';
+  locations.forEach((loc) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'loc-btn';
+    const n = state.items.filter((i) => clean(i.location) === loc).length;
+    b.innerHTML = `${esc(showVal(loc))} <span class="loc-count">${n}</span>`;
+    b.setAttribute('aria-pressed', loc === state.grid.location);
+    b.onclick = () => { if (loc !== state.grid.location) selectGrid(loc, null); };
+    locBox.appendChild(b);
+  });
+
+  // Block tabs
+  const tabBox = $('#gridBlocks');
+  tabBox.innerHTML = '';
+  blocks.forEach((blk) => {
+    const t = document.createElement('button');
+    t.type = 'button'; t.className = 'block-tab'; t.setAttribute('role', 'tab');
+    const n = inLoc.filter((i) => clean(i.block) === blk).length;
+    t.innerHTML = `${esc(showVal(blk))} <span class="loc-count">${n}</span>`;
+    t.setAttribute('aria-selected', blk === state.grid.block);
+    t.onclick = () => { if (blk !== state.grid.block) selectGrid(state.grid.location, blk); };
+    tabBox.appendChild(t);
+  });
+  const sel = tabBox.querySelector('[aria-selected="true"]');
+  if (sel) sel.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+
+  // Grid: floors (rows) × units (columns)
+  const floors = distinctOf(items, 'floor', GRID_HIGHEST_FLOOR_ON_TOP ? (a, b) => floorCompare(b, a) : floorCompare);
+  const units = distinctOf(items, 'unit');
+  gridCells = new Map();
+  items.forEach((it) => {
+    const f = clean(it.floor), u = clean(it.unit), k = cellKey(f, u);
+    if (!gridCells.has(k)) gridCells.set(k, { floor: f, unit: u, ids: [] });
+    gridCells.get(k).ids.push(it.id);
+  });
+
+  const table = $('#gridTable');
+  table.innerHTML = '';
+  const thead = document.createElement('thead');
+  const hr = document.createElement('tr');
+  hr.innerHTML = '<th class="corner" scope="col"><span>Floor</span> \\ <span>Unit</span></th>' +
+    units.map((u) => `<th scope="col" class="unit-head">${esc(showVal(u))}</th>`).join('');
+  thead.appendChild(hr);
+  const tbody = document.createElement('tbody');
+  floors.forEach((f) => {
+    const tr = document.createElement('tr');
+    const th = document.createElement('th');
+    th.scope = 'row'; th.className = 'floor-head'; th.textContent = showVal(f);
+    tr.appendChild(th);
+    units.forEach((u) => {
+      const td = document.createElement('td');
+      const cell = gridCells.get(cellKey(f, u));
+      td.appendChild(cell ? makeGridCell(cell) : makeMissingCell(f, u));
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+  table.append(thead, tbody);
+}
+
+function makeMissingCell(f, u) {
+  const d = document.createElement('div');
+  d.className = 'gcell missing';
+  d.textContent = '-';
+  d.setAttribute('aria-label', `${cellLabel(f, u)}: no record`);
+  return d;
+}
+
+function makeGridCell(cell) {
+  const recs = cell.ids.map(findItem).filter(Boolean).sort(cellOrder);
+  const main = recs[0];
+  const active = recs.some((r) => r.priority > 0);
+  const label = cellLabel(cell.floor, cell.unit);
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'gcell ' + (active ? 'is-active' : 'is-disabled');
+  b.dataset.key = cellKey(cell.floor, cell.unit);
+  const lab = document.createElement('span');
+  lab.className = 'gcell-label'; lab.textContent = label;
+  b.appendChild(lab);
+  const note = recs.map((r) => r.note).filter(Boolean).join(' · ');
+  if (note) {
+    const n = document.createElement('span');
+    n.className = 'gcell-note'; n.textContent = note;
+    b.appendChild(n);
+  }
+  if (recs.length > 1) {
+    const m = document.createElement('span');
+    m.className = 'gcell-multi'; m.textContent = '×' + recs.length;
+    b.appendChild(m);
+  }
+  b.title = `${main.label}${note ? '\n' + note : ''}`;
+  b.setAttribute('aria-label', `${label}, ${active ? 'active' : 'disabled'}${recs.length > 1 ? `, ${recs.length} records` : ''}${note ? ', note: ' + note : ''}`);
+  return b;
+}
+
+/** Single tap opens the detail popup; a second tap on the same cell within DOUBLE_TAP_MS toggles it. */
+function onGridClick(e) {
+  const btn = e.target.closest('button.gcell');
+  if (!btn) return;
+  const key = btn.dataset.key;
+  if (gridTap.timer && gridTap.key === key) {
+    clearTimeout(gridTap.timer);
+    gridTap = { key: null, timer: null };
+    toggleGridCell(key);
+    return;
+  }
+  clearTimeout(gridTap.timer);
+  gridTap = { key, timer: setTimeout(() => { gridTap = { key: null, timer: null }; openGridDetail(key); }, DOUBLE_TAP_MS) };
+}
+
+const cellRecords = (key) => { const c = gridCells.get(key); return c ? c.ids.map(findItem).filter(Boolean).sort(cellOrder) : []; };
+
+/** Double tap: if any record in the cell is active, disable them all; otherwise enable them all. */
+function toggleGridCell(key) {
+  const recs = cellRecords(key);
+  if (!recs.length) return;
+  const cell = gridCells.get(key);
+  const disable = recs.some((r) => r.priority > 0);
+  recs.forEach((r) => (disable ? disableItem(r.id) : enableItem(r.id)));
+  persist();
+  renderGrid();
+  const btn = [...document.querySelectorAll('#gridTable button.gcell')].find((b) => b.dataset.key === key);
+  if (btn) { btn.classList.add('flash'); btn.focus({ preventScroll: true }); }
+  const what = recs.length > 1 ? `${recs.length} records at ${cellLabel(cell.floor, cell.unit)}` : `“${short(recs[0].label)}”`;
+  toast(`${disable ? 'Disabled' : 'Enabled'} ${what}`);
+}
+
+function openGridDetail(key) {
+  if (!cellRecords(key).length) return;
+  gridDetailKey = key;
+  renderGridDetail();
+  const dlg = $('#gridDetailDialog');
+  if (!dlg.open) dlg.showModal();
+}
+
+function renderGridDetail() {
+  const cell = gridCells.get(gridDetailKey);
+  const recs = cellRecords(gridDetailKey);
+  const body = $('#gdBody');
+  body.innerHTML = '';
+  if (!cell || !recs.length) { $('#gridDetailDialog').close(); return; }
+  $('#gdTitle').textContent = cellLabel(cell.floor, cell.unit) + (recs.length > 1 ? ` · ${recs.length} records` : '');
+  recs.forEach((it) => {
+    const on = it.priority > 0;
+    const card = document.createElement('div');
+    card.className = 'gd-card' + (on ? '' : ' is-disabled');
+    const val = (v) => (v ? esc(v) : `<span class="muted">${BLANK_LABEL}</span>`);
+    card.innerHTML = `
+      <div class="gd-top">
+        <span class="gd-label">${esc(it.label)}</span>
+        <span class="pill ${on ? 'pill-accent' : 'pill-off'}">${on ? 'Priority ' + it.priority : 'Disabled'}</span>
+      </div>
+      <dl class="status-list gd-fields">
+        <dt>Location</dt><dd>${val(it.location)}</dd>
+        <dt>Block</dt><dd>${val(it.block)}</dd>
+        <dt>Floor</dt><dd>${val(it.floor)}</dd>
+        <dt>Unit</dt><dd>${val(it.unit)}</dd>
+        <dt>Status</dt><dd>${on ? 'Active' : `Disabled <span class="muted">(was priority ${Math.abs(it.priority)})</span>`}</dd>
+        <dt>Note</dt><dd class="gd-note">${it.note ? esc(it.note) : '<span class="muted">No note</span>'}</dd>
+      </dl>`;
+    const acts = document.createElement('div');
+    acts.className = 'gd-actions';
+    const edit = makeEditButton(it);
+    edit.textContent = it.note ? 'Edit note' : 'Add note';
+    edit.addEventListener('click', () => editNote(it.id));
+    const tog = document.createElement('button');
+    tog.type = 'button';
+    tog.className = on ? 'danger-outline' : 'primary';
+    tog.textContent = on ? 'Disable' : 'Enable';
+    tog.addEventListener('click', () => {
+      if (on) disableItem(it.id); else enableItem(it.id);
+      persist();
+      renderGrid();
+      renderGridDetail();
+      toast(`${on ? 'Disabled' : 'Enabled'} “${short(it.label)}”`);
+    });
+    acts.append(edit, tog);
+    card.appendChild(acts);
+    body.appendChild(card);
+  });
+}
+
 /* ---------- Data panel ---------- */
 async function renderPanel() {
   updateThemeUI();
@@ -1056,13 +1324,19 @@ async function init() {
     const raw = await getAll('items');
     state.items = raw.map(normalizeItem);
     const needsUpgrade = raw.some((r) => r.label === undefined || r.note === undefined);
-    state.mode = (await getMeta('mode')) || 'slides';
+    const m = await getMeta('mode');
+    state.mode = MODES.includes(m) ? m : 'slides';
     state.currentId = (await getMeta('currentId')) || null;
     state.lastIndex = (await getMeta('lastIndex')) || 0;
     const f = (await getMeta('filters')) || {};
     state.filters = {};
     ATTRS.forEach((k) => { if (hasKey(f, k) && typeof f[k] === 'string') state.filters[k] = f[k]; });
     if (hasStatus(f)) state.filters.status = f.status;
+    const g = (await getMeta('grid')) || {};
+    state.grid = {
+      location: typeof g.location === 'string' ? g.location : null,
+      block: typeof g.block === 'string' ? g.block : null
+    };
     if (needsUpgrade && state.items.length) persist();
   } catch (e) {
     console.error(e);
@@ -1071,6 +1345,8 @@ async function init() {
 
   $('#modeSlides').onclick = () => setMode('slides');
   $('#modeList').onclick = () => setMode('list');
+  $('#modeGrid').onclick = () => setMode('grid');
+  $('#gridTable').addEventListener('click', onGridClick);
   $('#prevBtn').onclick = () => go(-1);
   $('#nextBtn').onclick = () => go(1);
   $('#disableCurrentBtn').onclick = disableCurrent;
@@ -1091,7 +1367,7 @@ async function init() {
 
   $('#menuBtn').onclick = () => { $('#dataPanel').showModal(); renderPanel(); };
   document.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => b.closest('dialog').close(); });
-  ['#dataPanel', '#filterDialog'].forEach((sel) => {
+  ['#dataPanel', '#filterDialog', '#gridDetailDialog'].forEach((sel) => {
     $(sel).addEventListener('click', (e) => { if (e.target === $(sel)) $(sel).close(); });
   });
 

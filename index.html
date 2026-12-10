@@ -34,6 +34,7 @@
     <div class="segmented" role="tablist" aria-label="View mode">
       <button id="modeSlides" role="tab" aria-selected="true">Slides</button>
       <button id="modeList" role="tab" aria-selected="false">List</button>
+      <button id="modeGrid" role="tab" aria-selected="false">Grid</button>
     </div>
     <button id="themeBtn" class="icon-btn" aria-label="Switch day / night mode" title="Day / Night">☀︎</button>
     <button id="menuBtn" class="icon-btn" aria-label="Data and settings">⋯</button>
@@ -89,6 +90,16 @@
       <ul id="disabledList" class="item-list disabled-list"></ul>
       </div>
     </section>
+
+    <section id="gridView" class="grid-view" hidden>
+      <div id="gridLocations" class="grid-locations" role="group" aria-label="Location"></div>
+      <div id="gridBlocks" class="grid-blocks" role="tablist" aria-label="Block"></div>
+      <p class="hint grid-hint">Tap a unit for details · double-tap to disable / enable</p>
+      <p id="gridEmpty" class="muted center grid-empty" hidden></p>
+      <div id="gridWrap" class="grid-wrap">
+        <table id="gridTable" class="grid-table"></table>
+      </div>
+    </section>
   </main>
 
   <div id="saveStatus" class="save-status" aria-live="polite"></div>
@@ -137,6 +148,16 @@
         <button id="filterClear">Clear all</button>
         <button id="filterApply" class="primary">Apply</button>
       </div>
+    </div>
+  </dialog>
+
+  <dialog id="gridDetailDialog" class="ask">
+    <div class="grid-detail">
+      <div class="panel-head grid-detail-head">
+        <h2 id="gdTitle"></h2>
+        <button class="icon-btn" data-close aria-label="Close">✕</button>
+      </div>
+      <div id="gdBody" class="grid-detail-body"></div>
     </div>
   </dialog>
 
