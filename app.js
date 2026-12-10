@@ -10,7 +10,7 @@
  */
 'use strict';
 
-const APP_VERSION = '2.5.0';
+const APP_VERSION = '2.6.0';
 const DB_NAME = 'priority-list';
 const DB_VERSION = 1;
 const ATTRS = ['location', 'block', 'floor', 'unit'];
@@ -998,11 +998,11 @@ const cellOrder = (a, b) => ((a.priority > 0) !== (b.priority > 0) ? (a.priority
 function floorAxisLabel(f) {
   if (f === '') return BLANK_LABEL;
   if (/(\/\s*F|\bfloor|\bfl\.?)$/i.test(f) || /^(F|L|FL)\s*\d+$/i.test(f) || /^\d+F$/i.test(f)) return f;
-  return `${f}/F`;
+  return `${f}樓`;
 }
 function unitAxisLabel(u) {
   if (u === '') return BLANK_LABEL;
-  return /^unit\b/i.test(u) ? u : `Unit ${u}`;
+  return /^unit\b/i.test(u) ? u : `${u}室`;
 }
 
 /** Numeric height of common floor codes (LG, G, UG, 1, 2/F, B1 …) so floors stack like a building; null if unknown. */
@@ -1155,7 +1155,7 @@ function renderGrid() {
   table.innerHTML = '';
   const thead = document.createElement('thead');
   const hr = document.createElement('tr');
-  hr.innerHTML = '<th class="corner" scope="col">Floor \\ Unit</th>' +
+  hr.innerHTML = '<th class="corner" scope="col">樓層 \\ 單位</th>' +
     units.map((u) => `<th scope="col" class="unit-head" title="${esc(unitAxisLabel(u))}">${esc(unitAxisLabel(u))}</th>`).join('');
   thead.appendChild(hr);
   const tbody = document.createElement('tbody');
@@ -1242,7 +1242,7 @@ function toggleGridCell(key) {
   const btn = [...document.querySelectorAll('#gridTable button.gcell')].find((b) => b.dataset.key === key);
   if (btn) { btn.classList.add('flash'); btn.focus({ preventScroll: true }); }
   const what = recs.length > 1 ? `${recs.length} records at ${cellLabel(cell.floor, cell.unit)}` : `“${short(recs[0].label)}”`;
-  toast(`${disable ? 'Disabled' : 'Enabled'} ${what}`);
+  toast(`${disable ? '已售' : '可選'} ${what}`);
 }
 
 function openGridDetail(key) {
@@ -1271,12 +1271,12 @@ function renderGridDetail() {
         <span class="pill ${on ? 'pill-accent' : 'pill-off'}">${on ? 'Priority ' + it.priority : 'Disabled'}</span>
       </div>
       <dl class="status-list gd-fields">
-        <dt>Location</dt><dd>${val(it.location)}</dd>
-        <dt>Block</dt><dd>${val(it.block)}</dd>
-        <dt>Floor</dt><dd>${it.floor ? esc(floorAxisLabel(it.floor)) : val('')}</dd>
-        <dt>Unit</dt><dd>${it.unit ? esc(unitAxisLabel(it.unit)) : val('')}</dd>
-        <dt>Status</dt><dd>${on ? 'Active' : `Disabled <span class="muted">(was priority ${Math.abs(it.priority)})</span>`}</dd>
-        <dt>Note</dt><dd class="gd-note">${it.note ? esc(it.note) : '<span class="muted">No note</span>'}</dd>
+        <dt>屋苑</dt><dd>${val(it.location)}</dd>
+        <dt>座</dt><dd>${val(it.block)}</dd>
+        <dt>樓層</dt><dd>${it.floor ? esc(floorAxisLabel(it.floor)) : val('')}</dd>
+        <dt>單位</dt><dd>${it.unit ? esc(unitAxisLabel(it.unit)) : val('')}</dd>
+        <dt>狀態</dt><dd>${on ? '可選' : `已售 <span class="muted">(was priority ${Math.abs(it.priority)})</span>`}</dd>
+        <dt>詳情</dt><dd class="gd-note">${it.note ? esc(it.note) : '<span class="muted">-</span>'}</dd>
       </dl>`;
     const acts = document.createElement('div');
     acts.className = 'gd-actions';
