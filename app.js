@@ -1,6 +1,7 @@
 /* Priority List – offline PWA  (v2.5)
  * Data model (IndexedDB "priority-list"):
- *   items   : { id, label, location, block, floor, unit, note, priority }
+ *   items   : { id, label, location, block, floor, unit, note, priority, flagged }
+ *             flagged = true/false, independent of priority (disable / enable never change it)
  *             priority > 0 = enabled, priority < 0 = disabled (-original)
  *   backups : { id(auto), createdAt, reason, items[] }
  *   meta    : key/value  (mode, currentId, lastIndex, filters, grid)
@@ -10,12 +11,12 @@
  */
 'use strict';
 
-const APP_VERSION = '2.6.0';
+const APP_VERSION = '2.7.0';
 const DB_NAME = 'priority-list';
 const DB_VERSION = 1;
 const ATTRS = ['location', 'block', 'floor', 'unit'];
 const COLUMNS = ['label', ...ATTRS, 'note', 'priority'];           // Excel columns (note + priority optional)
-const ATTR_LABEL = { label: 'Label', location: 'Location', block: 'Block', floor: 'Floor', unit: 'Unit', note: 'Note', priority: 'Priority' };
+const ATTR_LABEL = { label: 'Label', location: '屋苑', block: '座', floor: '樓層', unit: '單位', note: '詳情', priority: 'Priority' };
 const HEADER_ALIASES = {
   label: ['label', 'name', 'item', 'title'],
   location: ['location', 'site'],
@@ -74,7 +75,8 @@ function normalizeItem(i) {
     label: clean(i.label !== undefined ? i.label : i.text),
     location: clean(i.location), block: clean(i.block), floor: clean(i.floor), unit: clean(i.unit),
     note: str(i.note).trim(),
-    priority: Number(i.priority)
+    priority: Number(i.priority),
+    flagged: i.flagged === true || i.flagged === 'true' || i.flagged === 1
   };
 }
 const cloneItems = (arr) => arr.map(normalizeItem);
@@ -244,7 +246,7 @@ function assignPriorities(records) {
   const make = (x, priority) => ({
     id: newId(),
     label: x.r.label, location: x.r.location, block: x.r.block, floor: x.r.floor, unit: x.r.unit,
-    note: x.r.note, priority,
+    note: x.r.note, priority, flagged: false,
     sourcePriority: x.r.priority                     // only used for the preview; not stored
   });
 
@@ -510,6 +512,32 @@ function makeEditButton(item) {
   return b;
 }
 
+/* ---------- Flag ----------
+   A flag is a separate on/off mark. Disabling / enabling a record never changes it. */
+const FLAG_SVG = '<svg class="flag-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 21V4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"/><path d="M6 4.5h11.5l-2.6 4.2 2.6 4.3H6z" fill="currentColor"/></svg>';
+
+function toggleFlag(id) {
+  const it = findItem(id);
+  if (!it) return;
+  it.flagged = !it.flagged;
+  persist();
+  rerender();
+  toast(`${it.flagged ? 'Flagged' : 'Unflagged'} “${short(it.label)}”`);
+}
+
+/** Round flag button used in List rows. */
+function makeFlagButton(item) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'flag-btn' + (item.flagged ? ' on' : '');
+  b.innerHTML = FLAG_SVG;
+  b.setAttribute('aria-pressed', item.flagged);
+  b.setAttribute('aria-label', `${item.flagged ? 'Remove flag from' : 'Flag'} ${item.label}`);
+  b.title = item.flagged ? 'Remove flag' : 'Flag';
+  b.addEventListener('click', () => toggleFlag(item.id));
+  return b;
+}
+
 function editNote(id) {
   const it = findItem(id);
   if (!it) return;
@@ -587,13 +615,22 @@ let suppressClickUntil = 0;
 function fillSlide(el, item) {
   el.innerHTML = '';
   const card = document.createElement('div');
-  card.className = 'slide-card' + (item ? '' : ' slide-empty');
+  card.className = 'slide-card' + (item ? '' : ' slide-empty') + (item && item.flagged ? ' is-flagged' : '');
   if (item) {
+    const badges = document.createElement('div');
+    badges.className = 'slide-badges';
     const badge = document.createElement('div');
     badge.className = 'slide-badge'; badge.textContent = 'Priority ' + item.priority;
+    badges.appendChild(badge);
+    if (item.flagged) {
+      const fb = document.createElement('div');
+      fb.className = 'slide-badge slide-flag';
+      fb.innerHTML = FLAG_SVG + '<span>Flagged</span>';
+      badges.appendChild(fb);
+    }
     const txt = document.createElement('div');
     txt.className = 'slide-text'; txt.textContent = item.label;
-    card.append(badge, txt);
+    card.append(badges, txt);
     if (item.note) {
       const note = document.createElement('div');
       note.className = 'slide-note'; note.textContent = item.note;
@@ -852,7 +889,7 @@ function renderFilterBar() {
 /* ---------- List mode ---------- */
 function makeRow(item, enabled) {
   const li = document.createElement('li');
-  li.className = 'row'; li.dataset.id = item.id;
+  li.className = 'row' + (item.flagged ? ' is-flagged' : ''); li.dataset.id = item.id;
 
   const handle = document.createElement('button');
   handle.className = 'handle'; handle.textContent = '≡';
@@ -896,7 +933,7 @@ function makeRow(item, enabled) {
   });
   sw.append(cb, document.createElement('span'));
 
-  li.append(handle, prio, main, edit, sw);
+  li.append(handle, prio, main, makeFlagButton(item), edit, sw);
   if (enabled) handle.addEventListener('pointerdown', (e) => startDrag(e, li));
   return li;
 }
@@ -1189,10 +1226,11 @@ function makeGridCell(cell) {
   const recs = cell.ids.map(findItem).filter(Boolean).sort(cellOrder);
   const main = recs[0];
   const active = recs.some((r) => r.priority > 0);
+  const flagged = recs.some((r) => r.flagged);
   const label = cellLabel(cell.floor, cell.unit);
   const b = document.createElement('button');
   b.type = 'button';
-  b.className = 'gcell ' + (active ? 'is-active' : 'is-disabled');
+  b.className = 'gcell ' + (active ? 'is-active' : 'is-disabled') + (flagged ? ' is-flagged' : '');
   b.dataset.key = cellKey(cell.floor, cell.unit);
   const lab = document.createElement('span');
   lab.className = 'gcell-label'; lab.textContent = label;
@@ -1203,13 +1241,19 @@ function makeGridCell(cell) {
     n.className = 'gcell-note'; n.textContent = note;
     b.appendChild(n);
   }
+  if (flagged) {
+    const f = document.createElement('span');
+    f.className = 'gcell-flag';
+    f.innerHTML = FLAG_SVG;
+    b.appendChild(f);
+  }
   if (recs.length > 1) {
     const m = document.createElement('span');
     m.className = 'gcell-multi'; m.textContent = '×' + recs.length;
     b.appendChild(m);
   }
   b.title = `${main.label}${note ? '\n' + note : ''}`;
-  b.setAttribute('aria-label', `${label}, ${active ? 'active' : 'disabled'}${recs.length > 1 ? `, ${recs.length} records` : ''}${note ? ', note: ' + note : ''}`);
+  b.setAttribute('aria-label', `${label}, ${active ? 'active' : 'disabled'}${flagged ? ', flagged' : ''}${recs.length > 1 ? `, ${recs.length} records` : ''}${note ? ', note: ' + note : ''}`);
   return b;
 }
 
@@ -1263,38 +1307,66 @@ function renderGridDetail() {
   recs.forEach((it) => {
     const on = it.priority > 0;
     const card = document.createElement('div');
-    card.className = 'gd-card' + (on ? '' : ' is-disabled');
+    card.className = 'gd-card' + (on ? '' : ' is-disabled') + (it.flagged ? ' is-flagged' : '');
     const val = (v) => (v ? esc(v) : `<span class="muted">${BLANK_LABEL}</span>`);
     card.innerHTML = `
       <div class="gd-top">
         <span class="gd-label">${esc(it.label)}</span>
-        <span class="pill ${on ? 'pill-accent' : 'pill-off'}">${on ? 'Priority ' + it.priority : 'Disabled'}</span>
+        <span class="gd-pills">
+          ${it.flagged ? `<span class="pill pill-flag">${FLAG_SVG}Flagged</span>` : ''}
+          <span class="pill ${on ? 'pill-accent' : 'pill-off'}">${on ? 'Priority ' + it.priority : 'Disabled'}</span>
+        </span>
       </div>
       <dl class="status-list gd-fields">
         <dt>屋苑</dt><dd>${val(it.location)}</dd>
         <dt>座</dt><dd>${val(it.block)}</dd>
         <dt>樓層</dt><dd>${it.floor ? esc(floorAxisLabel(it.floor)) : val('')}</dd>
         <dt>單位</dt><dd>${it.unit ? esc(unitAxisLabel(it.unit)) : val('')}</dd>
-        <dt>狀態</dt><dd>${on ? '可選' : `已售 <span class="muted">(was priority ${Math.abs(it.priority)})</span>`}</dd>
+        <dt>狀態</dt><dd>${on ? '可選' : '已售'}</dd>
+        <dt class="gd-prio-dt">Priority</dt><dd class="gd-prio-dd"></dd>
         <dt>詳情</dt><dd class="gd-note">${it.note ? esc(it.note) : '<span class="muted">-</span>'}</dd>
       </dl>`;
-    const acts = document.createElement('div');
-    acts.className = 'gd-actions';
-    const mk = (text, cls, aria, fn) => {
-      const b = document.createElement('button');
-      b.type = 'button'; b.className = 'gd-btn ' + cls; b.textContent = text;
-      b.setAttribute('aria-label', aria);
-      b.addEventListener('click', fn);
-      acts.appendChild(b);
-    };
-    mk(it.note ? 'Edit note' : 'Add note', 'gd-btn-edit', `Edit note for ${it.label}`, () => editNote(it.id));
-    mk(on ? 'Disable' : 'Enable', on ? 'gd-btn-danger' : 'gd-btn-ok', `${on ? 'Disable' : 'Enable'} ${it.label}`, () => {
-      if (on) disableItem(it.id); else enableItem(it.id);
+
+    // Priority: editable, same rules as the List mode number box
+    const prio = document.createElement('input');
+    prio.className = 'prio gd-prio' + (on ? '' : ' is-off');
+    prio.type = 'text'; prio.inputMode = 'numeric'; prio.enterKeyHint = 'done';
+    prio.value = Math.abs(it.priority);
+    prio.setAttribute('aria-label', `Priority for ${it.label}`);
+    prio.addEventListener('focus', () => prio.select());
+    prio.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); prio.blur(); } });
+    prio.addEventListener('change', () => {
+      const n = Math.abs(parseInt(prio.value, 10));
+      if (!Number.isInteger(n) || n < 1) { toast('Priority must be a whole number of 1 or more.'); prio.value = Math.abs(it.priority); return; }
+      if (n === Math.abs(it.priority)) { prio.value = n; return; }
+      const finalP = setPriority(it.id, n);
       persist();
       renderGrid();
       renderGridDetail();
-      toast(`${on ? 'Disabled' : 'Enabled'} “${short(it.label)}”`);
+      if (on && finalP !== n) toast(`Moved to the last position (${finalP}).`);
+      else toast(`Priority set to ${finalP}${on ? '' : ' (used when enabled again)'}`);
     });
+    const pd = card.querySelector('.gd-prio-dd');
+    pd.appendChild(prio);
+    if (!on) {
+      const h = document.createElement('span');
+      h.className = 'muted small gd-prio-hint'; h.textContent = 'used when enabled again';
+      pd.appendChild(h);
+    }
+
+    const acts = document.createElement('div');
+    acts.className = 'gd-actions';
+    const mk = (html, cls, aria, fn, pressed) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'gd-btn ' + cls; b.innerHTML = html;
+      b.setAttribute('aria-label', aria);
+      if (pressed !== undefined) b.setAttribute('aria-pressed', pressed);
+      b.addEventListener('click', fn);
+      acts.appendChild(b);
+    };
+    mk(FLAG_SVG + `<span>${it.flagged ? 'Unflag' : 'Flag'}</span>`, 'gd-btn-flag' + (it.flagged ? ' on' : ''),
+      `${it.flagged ? 'Remove flag from' : 'Flag'} ${it.label}`, () => toggleFlag(it.id), it.flagged);
+    mk(it.note ? 'Edit note' : 'Add note', 'gd-btn-edit', `Edit note for ${it.label}`, () => editNote(it.id));
     card.appendChild(acts);
     body.appendChild(card);
   });
@@ -1309,9 +1381,10 @@ async function renderPanel() {
     try { const est = await navigator.storage.estimate(); usage = (est.usage / 1024).toFixed(0) + ' KB used'; } catch { /* ignore */ }
   }
   const withNotes = state.items.filter((i) => i.note).length;
+  const flaggedN = state.items.filter((i) => i.flagged).length;
   const filled = ATTRS.filter((c) => !columnIsEmpty(c)).map((c) => ATTR_LABEL[c]);
   const rows = [
-    ['Items', `${enabledItems().length} active · ${disabledItems().length} disabled · ${withNotes} with notes`],
+    ['Items', `${enabledItems().length} active · ${disabledItems().length} disabled · ${withNotes} with notes · ${flaggedN} flagged`],
     ['Filter columns with data', filled.length ? filled.join(', ') : 'None – re-initiate from Excel'],
     ['Installed app', isStandalone() ? 'Yes' : 'No (running in browser)'],
     ['Persistent storage', persisted ? 'Granted ✓' : 'Not granted'],

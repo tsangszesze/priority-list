@@ -19,6 +19,9 @@
   --row-border: #f6d9a6;
   --danger: #c0392b;
   --ok: #2e7d32;
+  --flag: #7c3aed;          /* flagged records (purple – distinct from accent and danger) */
+  --flag-soft: #f3edff;
+  --on-flag: #ffffff;
   --shadow: rgba(120, 80, 10, .10);
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -29,7 +32,7 @@
   --bg: #111418; --card: #1c2128; --text: #e9edf2; --muted: #9aa4b2;
   --line: #2c333d; --accent: #6aa6e0; --accent-ink: #8cc0f0; --accent-soft: #1d2b3a; --on-accent: #0d1620;
   --row-bg: linear-gradient(90deg, #1f3247 0%, #1c2128 60%); --row-border: #2f4a66;
-  --danger: #ef6b5b; --shadow: rgba(0,0,0,.45);
+  --danger: #ef6b5b; --shadow: rgba(0,0,0,.45); --flag: #b494ff; --flag-soft: #2a2342; --on-flag: #1a1030;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -37,7 +40,7 @@
     --bg: #111418; --card: #1c2128; --text: #e9edf2; --muted: #9aa4b2;
     --line: #2c333d; --accent: #6aa6e0; --accent-ink: #8cc0f0; --accent-soft: #1d2b3a; --on-accent: #0d1620;
     --row-bg: linear-gradient(90deg, #1f3247 0%, #1c2128 60%); --row-border: #2f4a66;
-    --danger: #ef6b5b; --shadow: rgba(0,0,0,.45);
+    --danger: #ef6b5b; --shadow: rgba(0,0,0,.45); --flag: #b494ff; --flag-soft: #2a2342; --on-flag: #1a1030;
   }
 }
 
@@ -386,4 +389,50 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .gd-btn-danger:active { background: var(--danger); }
 .gd-btn-ok:active { background: var(--ok); }
 .gd-btn:focus-visible { outline: 3px solid var(--accent-ink); outline-offset: 2px; }
+
+/* ---------- Flag (all modes) ---------- */
+.flag-ico { width: 1em; height: 1em; flex: 0 0 auto; display: inline-block; vertical-align: -0.12em; }
+
+/* Slides */
+.slide-badges { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-bottom: 22px; }
+.slide-badges .slide-badge { margin-bottom: 0; }
+.slide-flag { display: inline-flex; align-items: center; gap: 6px; background: var(--flag); color: var(--on-flag); }
+.slide-card.is-flagged { border: 2px solid var(--flag); border-top: 6px solid var(--flag); box-shadow: 0 0 0 4px var(--flag-soft), 0 6px 24px var(--shadow); }
+
+/* List */
+.flag-btn {
+  flex: 0 0 auto; width: 34px; height: 34px; border-radius: 50%; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 17px;
+  border: 1.5px solid var(--line); background: var(--card); color: var(--muted);
+}
+.flag-btn.on { background: var(--flag); border-color: var(--flag); color: var(--on-flag); }
+.flag-btn:focus-visible { outline: 3px solid var(--flag); outline-offset: 2px; }
+.row.is-flagged { border: 2px solid var(--flag); background: linear-gradient(90deg, var(--flag-soft) 0%, var(--card) 70%); background-color: var(--card); }
+.disabled-list .row.is-flagged { border: 2px dashed var(--flag); opacity: .85; }
+
+/* Grid cells */
+.gcell.is-flagged { border: max(1.5px, calc(2.5px * var(--gz))) solid var(--flag); box-shadow: 0 0 0 max(1px, calc(2px * var(--gz))) var(--flag-soft), 0 2px 6px var(--shadow); }
+.gcell.is-active.is-flagged { background: var(--flag-soft); }
+.gcell.is-disabled.is-flagged { border-style: dashed; }
+.gcell-flag {
+  position: absolute; top: calc(3px * var(--gz)); left: calc(4px * var(--gz));
+  display: inline-flex; align-items: center; justify-content: center;
+  width: max(9px, calc(18px * var(--gz))); height: max(9px, calc(18px * var(--gz))); border-radius: 50%;
+  font-size: max(6px, calc(11px * var(--gz))); background: var(--flag); color: var(--on-flag);
+}
+
+/* Grid popup */
+.gd-card.is-flagged { border: 2px solid var(--flag); }
+.gd-pills { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; flex: 0 0 auto; }
+.gd-pills .pill { font-weight: 700; }
+.pill-flag { display: inline-flex; align-items: center; gap: 4px; background: var(--flag); color: var(--on-flag); }
+.gd-fields dt.gd-prio-dt { align-self: center; }
+.gd-prio-dd { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.gd-prio { width: 64px; padding: 7px 4px; font-size: 16px; }   /* 16px stops iOS zooming on focus */
+.gd-prio.is-off { background: var(--line); color: var(--danger); }
+.gd-prio-hint { font-weight: 400; }
+.gd-btn { gap: 6px; }
+.gd-btn-flag { color: var(--flag); }
+.gd-btn-flag.on { background: var(--flag); border-color: var(--flag); color: var(--on-flag); }
+.gd-btn-flag:active { background: var(--flag); color: var(--on-flag); }
 
